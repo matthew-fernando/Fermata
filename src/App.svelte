@@ -3,6 +3,11 @@
   import { loadState, saveState } from './lib/store';
   import { formatTime } from './lib/utils';
   import { updateBrowserTab } from './lib/browserTab';
+  import { averageEfficiency, trimSession, type SessionLog } from './lib/session';
+  import { deleteSession, loadSessions, saveSession } from './lib/history';
+  import SessionSummary from './lib/SessionSummary.svelte';
+  import StatsView from './lib/StatsView.svelte';
+  import DaySessions from './lib/DaySessions.svelte';
   import { untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { getVersion } from '@tauri-apps/api/app';
@@ -29,10 +34,21 @@
     // The web version starts out matching the visitor's system
     theme: !isDesktop && matchMedia('(prefers-color-scheme: light)').matches ? "light" : "dark",
     alwaysOnTop: false,
-    hasSeenIntro: false
+    hasSeenIntro: false,
+    progressShowsThreshold: false,
+    session: null
   });
 
-  let currentView = $state<'main' | 'settings' | 'howItWorks'>('main');
+  type View = 'main' | 'settings' | 'howItWorks' | 'summary' | 'stats' | 'day';
+  let currentView = $state<View>('main');
+
+  // Ended sessions, loaded when the summary or stats need them
+  let history = $state<SessionLog[]>([]);
+  // The summary on screen; only the one just ended can be trimmed
+  let summary = $state<{ log: SessionLog; editable: boolean } | null>(null);
+  let statsRange = $state<'week' | 'month'>('week');
+  let statsAnchor = $state(Date.now());
+  let selectedDay = $state(0);
   let webMenuOpen = $state(false);
 
   // Long break reward: what's on screen now, and whether the balance is doing its
@@ -78,31 +94,12 @@
 
       if (elapsedSeconds >= 1) {
         for (let i = 0; i < elapsedSeconds; i++) {
-          state = tick(state);
+          state = tick(state, lastTickTime + (i + 1) * 1000);
         }
         lastTickTime += elapsedSeconds * 1000;
         if (state.mode !== "idle") saveState(state);
         celebrateIfVisible();
-        if (!isDesktop) return;
-
-        let trayText = "";
-        if (state.trayMode === "breakBalance") trayText = formatTime(state.breakBalance);
-        else if (state.trayMode === "currentPeriod") trayText = formatTime(state.workSinceBreak);
-        else if (state.trayMode === "totalSession") trayText = formatTime(state.workElapsed);
-        else if (state.trayMode === "longBreak") trayText = `${Math.floor((state.sinceLongBreak / state.longBreakThreshold) * 100)}%`;
-
-        if (trayText !== lastTrayText) {
-          // Red in the menu bar too, but only when it's showing the negative balance
-          const negative = state.trayMode === "breakBalance" && state.breakBalance <= -1;
-          invoke('update_tray_text', { text: trayText, negative }).catch(() => {});
-          lastTrayText = trayText;
-        }
-
-        const trayIcon = restStage(state);
-        if (trayIcon !== lastTrayIcon) {
-          invoke('set_tray_icon', { stage: trayIcon }).catch(() => {});
-          lastTrayIcon = trayIcon;
-        }
+        updateTray();
       }
     // Faster than once a second so hidden-window timer throttling can't make the
     // menu bar skip seconds; the time itself is always read from the clock
@@ -114,7 +111,7 @@
       const elapsedSeconds = Math.floor((now - lastTickTime) / 1000);
       if (elapsedSeconds >= 1) {
         for (let i = 0; i < elapsedSeconds; i++) {
-          state = tick(state);
+          state = tick(state, lastTickTime + (i + 1) * 1000);
         }
         lastTickTime += elapsedSeconds * 1000;
         if (state.mode !== "idle") saveState(state);
@@ -135,6 +132,7 @@
       listen('open-settings', () => { currentView = 'settings'; }),
       listen('open-how-it-works', () => { currentView = 'howItWorks'; }),
       listen('check-updates', () => checkForUpdates(true)),
+      listen('discard-session', () => discardSession()),
       // Sent whenever the window is shown from the menu bar or by reopening the app
       listen('window-shown', () => {
         windowVisible = true;
@@ -202,9 +200,112 @@
     }
   }
 
+  function updateTray() {
+    if (!isDesktop) return;
+
+    let trayText = "";
+    if (state.trayMode === "breakBalance") trayText = formatTime(state.breakBalance);
+    else if (state.trayMode === "currentPeriod") trayText = formatTime(state.workSinceBreak);
+    else if (state.trayMode === "totalSession") trayText = formatTime(state.workElapsed);
+    else if (state.trayMode === "longBreak") trayText = `${Math.floor((state.sinceLongBreak / state.longBreakThreshold) * 100)}%`;
+
+    if (trayText !== lastTrayText) {
+      // Red in the menu bar too, but only when it's showing the negative balance
+      const negative = state.trayMode === "breakBalance" && state.breakBalance <= -1;
+      invoke('update_tray_text', { text: trayText, negative }).catch(() => {});
+      lastTrayText = trayText;
+    }
+
+    // Paused shows a pause symbol instead of the rests
+    const trayIcon = state.mode === "idle" ? "pause" : restStage(state);
+    if (trayIcon !== lastTrayIcon) {
+      invoke('set_tray_icon', { stage: trayIcon }).catch(() => {});
+      lastTrayIcon = trayIcon;
+    }
+  }
+
   function handleAction(actionFn: (s: TimerState) => TimerState) {
     state = actionFn(state);
     saveState(state);
+    updateTray();
+  }
+
+  // Saves the session to the stats, starts a fresh one and shows the summary
+  async function endSession() {
+    const log: SessionLog | null = state.session ? JSON.parse(JSON.stringify(state.session)) : null;
+    handleAction(resetTimers);
+    if (!log || log.activeSeconds === 0) return;
+    await saveSession(log);
+    history = await loadSessions();
+    summary = { log, editable: true };
+    currentView = 'summary';
+    playEndAnimation();
+  }
+
+  // Ending a session: the window floods like the long break reward, a final
+  // barline settles in, then its two lines slide apart to reveal the summary
+  let endAnimation = $state(false);
+  let endAnimationTimeoutId: ReturnType<typeof setTimeout> | undefined;
+
+  function playEndAnimation() {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    clearTimeout(endAnimationTimeoutId);
+    endAnimation = true;
+    endAnimationTimeoutId = setTimeout(() => endAnimation = false, 2700);
+  }
+
+  function skipEndAnimation() {
+    clearTimeout(endAnimationTimeoutId);
+    endAnimation = false;
+  }
+
+  // Starts over without saving anything to the stats
+  async function discardSession() {
+    if (state.session || state.workElapsed > 0 || state.breakBalance !== 0) {
+      const text = "Discard this session? It won't be saved to your stats.";
+      const confirmed = isDesktop
+        ? await ask(text, { title: 'Discard Session', okLabel: 'Discard', cancelLabel: 'Cancel', kind: 'warning' })
+        : confirm(text);
+      if (!confirmed) return;
+    }
+    handleAction(resetTimers);
+  }
+
+  // Cuts the end off the summary's session and saves it again
+  async function trimSummary(at: number) {
+    if (!summary) return;
+    const log = trimSession(summary.log, at);
+    summary = { log, editable: true };
+    await saveSession(log);
+    history = await loadSessions();
+  }
+
+  // Removes a saved session from the stats, after asking
+  async function removeSession(log: SessionLog) {
+    const text = "Delete this session? It will be removed from your stats.";
+    const confirmed = isDesktop
+      ? await ask(text, { title: 'Delete Session', okLabel: 'Delete', cancelLabel: 'Cancel', kind: 'warning' })
+      : confirm(text);
+    if (!confirmed) return;
+    await deleteSession(log.id);
+    history = await loadSessions();
+    if (currentView === 'summary') {
+      // A just-ended session goes back to the timer; an older one to its day
+      currentView = summary?.editable ? 'main' : 'day';
+      summary = null;
+    }
+  }
+
+  async function openStats() {
+    history = await loadSessions();
+    statsAnchor = Date.now();
+    currentView = 'stats';
+  }
+
+  function goBack() {
+    if (currentView === 'summary' && summary && !summary.editable) currentView = 'day';
+    else if (currentView === 'day') currentView = 'stats';
+    else currentView = 'main';
   }
 
   // 1 min rest per 5 min work, plus a 20 min long break every 100 min
@@ -315,13 +416,18 @@
 
   $effect(() => {
     if (isDesktop) return;
-    updateBrowserTab(formatTime(state.breakBalance), logoStage);
+    updateBrowserTab(formatTime(state.breakBalance), state.mode === 'idle' ? 'pause' : logoStage);
     document.documentElement.dataset.theme = state.theme;
   });
 
   let longBreakProgress = $derived(
-    Math.min(100, Math.round((state.sinceLongBreak / state.longBreakThreshold) * 100))
+    Math.min(100, (state.sinceLongBreak / state.longBreakThreshold) * 100)
   );
+
+  function toggleProgressEnd() {
+    state.progressShowsThreshold = !state.progressShowsThreshold;
+    saveState(state);
+  }
 </script>
 
 {#snippet time(seconds: number)}
@@ -376,6 +482,12 @@
   </svg>
 {/snippet}
 
+{#snippet endIcon()}
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+  </svg>
+{/snippet}
+
 {#snippet pauseIcon()}
   <svg viewBox="0 0 24 24" aria-hidden="true">
     <rect x="7" y="5" width="3.2" height="14" rx="0.6" fill="currentColor" />
@@ -407,7 +519,7 @@
 
   <header>
     {#if currentView !== 'main'}
-      <button class="chrome-btn" onclick={() => currentView = 'main'} aria-label="Back" title="Back">
+      <button class="chrome-btn" onclick={goBack} aria-label="Back" title="Back">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M14.5 6 L8.5 12 L14.5 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
@@ -430,13 +542,20 @@
     </div>
 
     <div class="header-right">
-      <button class="chrome-btn" onclick={() => handleAction(resetTimers)} aria-label="Reset timers">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M5.5 12 A6.5 6.5 0 1 0 7.4 7.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-          <path d="M7.6 3.6 L7.4 7.4 L11.2 7.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        <span class="tip tip-end">Reset Timers</span>
-      </button>
+      {#if currentView === 'main'}
+        <button class="chrome-btn" onclick={endSession} disabled={!state.session} aria-label="End session">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+          <span class="tip tip-end">End Session</span>
+        </button>
+        <button class="chrome-btn" onclick={openStats} aria-label="Stats">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 18.5 V12.5 M12 18.5 V6 M18 18.5 V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+          <span class="tip tip-end">Stats</span>
+        </button>
+      {/if}
       <div class="menu-anchor">
         <button class="chrome-btn" class:menu-open={webMenuOpen} onclick={openMenu} aria-label="More" aria-expanded={webMenuOpen}>
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -450,6 +569,8 @@
           <div class="web-menu" role="menu">
             <button role="menuitem" onclick={() => { currentView = 'settings'; webMenuOpen = false; }}>Settings</button>
             <button role="menuitem" onclick={() => { currentView = 'howItWorks'; webMenuOpen = false; }}>How It Works</button>
+            <div class="web-menu-rule"></div>
+            <button role="menuitem" onclick={() => { webMenuOpen = false; discardSession(); }}>Discard Session…</button>
             <div class="web-menu-rule"></div>
             <a role="menuitem" href="https://fermata.study">Get the Mac App</a>
           </div>
@@ -477,40 +598,51 @@
         </div>
       </div>
 
-      <div
-        class="progress"
-        title="Next long break: {formatTime(state.sinceLongBreak)} / {formatTime(state.longBreakThreshold)}"
-      >
-        <div class="progress-fill" style="width: {longBreakProgress}%"></div>
+      <!-- Like a playback bar: time worked toward the long break on the left,
+           time left (or the goal itself, when clicked) on the right -->
+      <div class="progress-row">
+        <span class="progress-time start">{@render time(state.sinceLongBreak)}</span>
+        <div class="progress-hit">
+        <div class="progress" role="progressbar" aria-label="Progress to the next long break" aria-valuenow={Math.round(longBreakProgress)} aria-valuemin={0} aria-valuemax={100}>
+          <div class="progress-fill" style="width: {longBreakProgress}%"></div>
+        </div>
+        </div>
+        <button
+          class="progress-time end"
+          onclick={toggleProgressEnd}
+          aria-label={state.progressShowsThreshold ? 'Show time left until the long break' : 'Show the long break goal'}
+        >
+          {#if state.progressShowsThreshold}
+            {@render time(state.longBreakThreshold)}
+          {:else}
+            {@render time(-Math.max(0, state.longBreakThreshold - state.sinceLongBreak))}
+          {/if}
+        </button>
       </div>
 
       <div class="controls">
+        <!-- Clicking the active mode pauses it -->
         <button
           class="control"
           class:active={state.mode === 'onBreak'}
-          onclick={() => handleAction(startBreak)}
-          aria-label="Break"
+          onclick={() => handleAction(state.mode === 'onBreak' ? startIdle : startBreak)}
+          aria-label={state.mode === 'onBreak' ? 'Pause' : 'Break'}
         >
           {@render fermataIcon()}
-          <span class="tip">Break</span>
+          <span class="tip">{state.mode === 'onBreak' ? 'Pause' : 'Break'}</span>
         </button>
+        <!-- Shows pause while working, in the normal outline style -->
         <button
           class="control"
-          class:active={state.mode === 'idle'}
-          onclick={() => handleAction(startIdle)}
-          aria-label="Pause"
+          onclick={() => handleAction(state.mode === 'working' ? startIdle : startWork)}
+          aria-label={state.mode === 'working' ? 'Pause' : 'Work'}
         >
-          {@render pauseIcon()}
-          <span class="tip">Pause</span>
-        </button>
-        <button
-          class="control"
-          class:active={state.mode === 'working'}
-          onclick={() => handleAction(startWork)}
-          aria-label="Work"
-        >
-          {@render noteIcon()}
-          <span class="tip">Work</span>
+          {#if state.mode === 'working'}
+            {@render pauseIcon()}
+          {:else}
+            {@render noteIcon()}
+          {/if}
+          <span class="tip">{state.mode === 'working' ? 'Pause' : 'Work'}</span>
         </button>
       </div>
     </section>
@@ -526,12 +658,12 @@
         <p><strong>Break</strong> spends it, whenever you choose. Your balance can dip below zero if you linger.</p>
       </div>
       <div class="guide-row">
-        <span class="guide-icon">{@render pauseIcon()}</span>
-        <p><strong>Pause</strong> stops the clock, so nothing is earned or spent.</p>
-      </div>
-      <div class="guide-row">
         <span class="guide-icon">{@render wholeRestIcon()}</span>
         <p><strong>Long breaks</strong> are a bonus: every {minutesText(Math.round(state.longBreakThreshold / 60))} of work adds {minutesText(Math.round(state.longBreakLength / 60))}. The progress bar shows how close you are, and the logo up top changes with it, from fermata to quarter, half, then whole rest.</p>
+      </div>
+      <div class="guide-row">
+        <span class="guide-icon">{@render endIcon()}</span>
+        <p><strong>End Session</strong> to see how it went. Stats shows your past sessions by week and month.</p>
       </div>
       <div class="guide-footer">
         <span class="hint">
@@ -543,6 +675,37 @@
         </span>
         <button class="preset" onclick={() => currentView = 'main'}>Got It</button>
       </div>
+    </section>
+
+  {:else if currentView === 'summary' && summary}
+    <section class="scroll-view">
+      <SessionSummary
+        log={summary.log}
+        averageEfficiency={averageEfficiency(history)}
+        editable={summary.editable}
+        ontrim={trimSummary}
+        ondelete={() => summary && removeSession(summary.log)}
+      />
+    </section>
+
+  {:else if currentView === 'stats'}
+    <section class="scroll-view">
+      <StatsView
+        logs={history}
+        bind:range={statsRange}
+        bind:anchor={statsAnchor}
+        onopenday={(day) => { selectedDay = day; currentView = 'day'; }}
+      />
+    </section>
+
+  {:else if currentView === 'day'}
+    <section class="scroll-view">
+      <DaySessions
+        logs={history}
+        bind:dayStart={selectedDay}
+        onopen={(log) => { summary = { log, editable: false }; currentView = 'summary'; }}
+        ondelete={removeSession}
+      />
     </section>
 
   {:else}
@@ -606,6 +769,14 @@
     </section>
   {/if}
 
+  {#if endAnimation}
+    <button class="session-end" onclick={skipEndAnimation} aria-label="Session ended. Show the summary.">
+      <span class="end-panel left"><span class="end-line thin"></span></span>
+      <span class="end-panel right"><span class="end-line thick"></span></span>
+      <span class="end-title">Fine</span>
+    </button>
+  {/if}
+
   {#if celebration}
     <button class="celebration" onclick={dismissCelebration} out:fade={{ duration: 350 }} aria-label="Long break earned. Dismiss.">
       {#each celebration.symbols as symbol}
@@ -634,6 +805,9 @@
     --line: #2a2a2a;
     --hover: #1a1a1a;
     --negative: #ff6b6b;
+    /* Stats: work and break, kept apart from the negative balance red */
+    --work: #63b77c;
+    --rest: #e7834a;
 
     --serif: "Iowan Old Style", "Palatino", "Palatino Linotype", "Book Antiqua", Georgia, serif;
 
@@ -672,6 +846,11 @@
     .app .chrome-btn { opacity: 1; }
   }
 
+  /* Touchscreens can't hover the progress bar either */
+  @media (hover: none) {
+    .app .progress-time { opacity: 1; }
+  }
+
   .app[data-theme="light"] {
     --bg: #fbfbf9;
     --fg: #111111;
@@ -679,6 +858,8 @@
     --line: #dcdcda;
     --hover: #efefed;
     --negative: #d92d20;
+    --work: #2f9a56;
+    --rest: #d9692c;
   }
 
   button {
@@ -896,13 +1077,45 @@
     background: var(--line);
   }
 
-  .progress {
-    width: 60%;
-    height: 2px;
-    background: var(--line);
-    border-radius: 1px;
-    overflow: hidden;
+  .progress-row {
+    display: grid;
+    grid-template-columns: 1fr 60% 1fr;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 4px 0;
   }
+
+  .progress {
+    height: 4px;
+    background: var(--line);
+    border-radius: 2px;
+    overflow: hidden;
+    transition: height 0.15s ease;
+  }
+
+  /* Taller than the bar so it's easy to hover */
+  .progress-hit { padding: 6px 0; }
+
+  .progress-hit:hover .progress { height: 6px; border-radius: 3px; }
+
+  .progress-time {
+    font-size: 0.72rem;
+    color: var(--muted);
+    font-variant-numeric: lining-nums tabular-nums;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 0.15s ease, color 0.15s ease;
+  }
+
+  /* The times show while hovering the bar, and stay while moving to the right one to click it */
+  .progress-row:has(.progress-hit:hover) .progress-time,
+  .progress-row:has(.progress-time.end:hover) .progress-time,
+  .progress-time:focus-visible { opacity: 1; }
+
+  .progress-time.start { justify-self: end; }
+  .progress-time.end { justify-self: start; }
+  .progress-time.end:hover { color: var(--fg); }
 
   .progress-fill {
     height: 100%;
@@ -955,6 +1168,22 @@
   }
 
   .control:hover .tip { opacity: 1; }
+
+  .chrome-btn:disabled { cursor: default; }
+  .chrome-btn:disabled:hover { color: var(--muted); background: none; }
+  .app:hover .chrome-btn:disabled { opacity: 0.35; }
+  .chrome-btn:disabled .tip { display: none; }
+
+  /* Summary and stats: anything that doesn't fit scrolls */
+  .scroll-view {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-top: 2px;
+    scrollbar-width: none;
+  }
+
+  .scroll-view::-webkit-scrollbar { display: none; }
 
   /* Header tips wait 1.5s before fading in, and vanish right away on mouse out */
   .chrome-btn:hover .tip {
@@ -1102,7 +1331,72 @@
     }
   }
 
+  /* Session end: the final barline. The window is split just left of its
+     center, in the gap between the thin and thick lines, so each panel carries
+     one line as they slide apart. */
+  .session-end {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    overflow: hidden;
+    cursor: pointer;
+    animation: celebration-flood 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .end-panel {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--fg);
+    animation: 0.75s cubic-bezier(0.65, 0, 0.35, 1) 1.75s forwards;
+  }
+
+  .end-panel.left {
+    left: 0;
+    width: calc(50% - 3.5px);
+    animation-name: end-split-left;
+  }
+
+  .end-panel.right {
+    right: 0;
+    width: calc(50% + 3.5px);
+    animation-name: end-split-right;
+  }
+
+  @keyframes end-split-left { to { transform: translateX(-100%); } }
+  @keyframes end-split-right { to { transform: translateX(100%); } }
+
+  .end-line {
+    position: absolute;
+    top: 45%;
+    height: 76px;
+    margin-top: -38px;
+    background: var(--bg);
+    animation: rest-settle 0.8s cubic-bezier(0.34, 1.56, 0.64, 1) 0.25s backwards;
+  }
+
+  .end-line.thin { right: 3px; width: 3px; }
+  .end-line.thick { left: 3px; width: 10px; }
+
+  .end-title {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(45% + 50px);
+    font-size: 1.85rem;
+    font-style: italic;
+    letter-spacing: 0.02em;
+    text-align: center;
+    color: var(--bg);
+    animation:
+      celebration-rise 0.5s ease-out 0.55s backwards,
+      end-title-out 0.3s ease-in 1.5s forwards;
+  }
+
+  @keyframes end-title-out { to { opacity: 0; transform: translateY(-4px); } }
+
   @media (prefers-reduced-motion: reduce) {
+    .session-end { display: none; }
     .celebration,
     .celebration-mark,
     .celebration-title,

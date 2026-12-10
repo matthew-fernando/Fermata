@@ -53,3 +53,13 @@ body {
   -webkit-user-select: none;
   cursor: default;
 }
+
+/* Plain buttons everywhere; each view styles its own */
+button {
+  font-family: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}

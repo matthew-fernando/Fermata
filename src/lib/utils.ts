@@ -21,3 +21,26 @@ export function formatTime(seconds: number): string {
 
 	return isNegative ? `-${formatted}` : formatted;
 }
+
+/**
+ * Formats a duration for stats: 45s, 12m, 1h 05m.
+ */
+export function formatDuration(seconds: number): string {
+	const total = Math.max(0, Math.round(seconds));
+	if (total < 60) return `${total}s`;
+	const hrs = Math.floor(total / 3600);
+	const mins = Math.floor((total % 3600) / 60);
+	if (hrs === 0) return `${mins}m`;
+	return `${hrs}h ${mins.toString().padStart(2, '0')}m`;
+}
+
+/**
+ * Clock time such as 9:05 AM, in the user's locale.
+ */
+export function formatClock(ms: number): string {
+	return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+export function formatPercent(fraction: number | null): string {
+	return fraction === null ? '–' : `${Math.round(fraction * 100)}%`;
+}

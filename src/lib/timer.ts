@@ -1,3 +1,5 @@
+import { newSession, recordSecond, sanitizeSession, type SessionLog } from "./session";
+
 type Mode = "idle" | "working" | "onBreak";
 
 type TrayMode = "icon" | "breakBalance" | "currentPeriod" | "totalSession" | "longBreak";
@@ -23,6 +25,10 @@ interface TimerState {
 	theme: Theme;
 	alwaysOnTop: boolean;
 	hasSeenIntro: boolean;
+	// Progress bar's right-hand time: countdown to the long break, or the threshold itself
+	progressShowsThreshold: boolean;
+	// History of the session in progress, saved when it's ended
+	session: SessionLog | null;
 }
 
 // Used for first launch defaults and the Use Pomodoro Ratio button
@@ -34,8 +40,15 @@ const POMODORO_SETTINGS = {
 
 const MAX_RATIO = 20;
 
-function tick(state: TimerState): TimerState 
+// `now` is when this second ended, for the session history
+function tick(state: TimerState, now: number = Date.now()): TimerState 
 {
+	if (state.mode !== "idle") {
+		if (!state.session)
+			state.session = newSession(state.breakBalance);
+		recordSecond(state.session, state.mode === "working" ? "work" : "break", state.ratio, now);
+	}
+
 	switch (state.mode) {
 		case "idle":
 		  break;
@@ -52,6 +65,7 @@ function tick(state: TimerState): TimerState
 				state.sinceLongBreak = 0;
 				state.longBreakEarned = true;
 				state.longBreakToCelebrate = true;
+				state.session?.bonuses.push({ at: state.session.activeSeconds, amount: state.longBreakLength });
 			}
 			break;
 
@@ -96,6 +110,7 @@ function resetTimers(state: TimerState): TimerState
 	state.longBreakToCelebrate = false;
 	state.wasOnBreak = false;
 	state.mode = "idle";
+	state.session = null;
 	return state;
 }
 
@@ -121,6 +136,7 @@ function sanitizeState(state: TimerState): TimerState
 		if (!(state[key] > 0) || !Number.isFinite(state[key]))
 			state[key] = POMODORO_SETTINGS[key];
 	}
+	state.session = sanitizeSession(state.session);
 	for (const key of ["workElapsed", "workSinceBreak", "breakBalance", "sinceLongBreak"] as const) {
 		if (!Number.isFinite(state[key]))
 			state[key] = 0;

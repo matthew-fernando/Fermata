@@ -250,7 +250,7 @@
     .w-stat-value { font-size: 4.25cqw; font-variant-numeric: lining-nums tabular-nums; }
     .w-divider { width: 1px; height: 6cqw; background: #2a2a2a; }
 
-    .w-progress { width: 60%; height: 2px; background: #2a2a2a; border-radius: 1px; overflow: hidden; }
+    .w-progress { width: 60%; height: 4px; background: #2a2a2a; border-radius: 2px; overflow: hidden; }
     .w-progress div { width: 18%; height: 100%; background: #f4f4f2; }
 
     .w-controls { display: flex; gap: 4.7cqw; }
@@ -557,6 +557,9 @@
         <rect x="7" y="5" width="3.2" height="14" rx="0.6" fill="currentColor" />
         <rect x="13.8" y="5" width="3.2" height="14" rx="0.6" fill="currentColor" />
       </symbol>
+      <symbol id="i-end" viewBox="0 0 24 24">
+        <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+      </symbol>
       <symbol id="i-quarter" viewBox="0.5 0.4 23 23">
         <path d="M10.3 3 L14.9 8.3 C13.4 9.6 12.6 11 13.1 12.7 L15.6 16.4 C13.4 15.6 11.1 16 10.9 18 C10.8 19.4 11.7 20.6 12.9 21.6 C10.5 21 8.8 19.5 9 17.4 C9.2 15.6 10.8 14.6 12.4 14.7 L9.2 10.6 C10.8 9.3 11.6 8 11.6 6.4 Z" fill="currentColor" />
       </symbol>
@@ -640,8 +643,7 @@
           <div class="w-progress"><div></div></div>
           <div class="w-controls">
             <div class="w-control"><svg><use href="#i-fermata" /></svg></div>
-            <div class="w-control"><svg><use href="#i-pause" /></svg></div>
-            <div class="w-control active"><svg><use href="#i-note" /></svg></div>
+            <div class="w-control active"><svg><use href="#i-pause" /></svg></div>
           </div>
         </div>
       </div>
@@ -666,9 +668,9 @@
           <p>Spends it. Your Break Balance counts down while you rest, and can dip below zero if you linger.</p>
         </div>
         <div class="step">
-          <div class="step-icon"><svg aria-hidden="true"><use href="#i-pause" /></svg></div>
-          <h3>Pause</h3>
-          <p>Holds everything. Nothing is earned or spent until you start again.</p>
+          <div class="step-icon"><svg aria-hidden="true"><use href="#i-end" /></svg></div>
+          <h3>End Session</h3>
+          <p>Shows how it went: work, breaks, efficiency and a graph of your balance. Stats shows every session by week and month.</p>
         </div>
       </div>
     </section>
@@ -709,6 +711,7 @@
         <li>Adjustable ratio and long break. <em>Plus a one-click Pomodoro preset.</em></li>
         <li>Light and dark mode. <em>And an optional always-on-top window.</em></li>
         <li>Remembers your progress. <em>Pick up right where you left off.</em></li>
+        <li>Session stats. <em>Weekly and monthly views, kept only on your device.</em></li>
         <li>Updates itself. <em>Get new versions from inside the app.</em></li>
       </ul>
     </section>

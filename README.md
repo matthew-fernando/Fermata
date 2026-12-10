@@ -10,7 +10,7 @@ I built this app because I didn't like how Pomodoro apps worked. I always found 
 
 - **Work** (♪) earns break time. With the default ratio of 5, every 5 minutes of work earns 1 minute of break.
 - **Break** (𝄐) spends it. Your **Break Balance** counts down while you rest and can go negative if you overdo it.
-- **Pause** stops the clock without earning or spending anything.
+- **End Session** saves the session and shows a summary: work, breaks, efficiency and a graph of your break balance. **Stats** shows past sessions by week and month. Sessions are stored only on your device.
 
 Keep working and you earn a **long break bonus**: by default, an extra 20 minutes after every 100 minutes of work.
 

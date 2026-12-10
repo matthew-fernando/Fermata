@@ -66,6 +66,8 @@ fn tray_image_bytes(stage: &str) -> &'static [u8] {
         "quarter" => include_bytes!("../icons/tray-quarter.png"),
         "half" => include_bytes!("../icons/tray-half.png"),
         "whole" => include_bytes!("../icons/tray-whole.png"),
+        // Shown instead of the rests while the timer is paused
+        "pause" => include_bytes!("../icons/tray-pause.png"),
         _ => include_bytes!("../icons/tray.png"),
     }
 }
@@ -118,6 +120,8 @@ fn show_menu(window: tauri::Window, x: f64, y: f64) -> tauri::Result<()> {
             &MenuItem::with_id(&window, "how-it-works", "How It Works", true, None::<&str>)?,
             &MenuItem::with_id(&window, "updates", "Check for Updates…", true, None::<&str>)?,
             &PredefinedMenuItem::separator(&window)?,
+            &MenuItem::with_id(&window, "discard-session", "Discard Session…", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(&window)?,
             &MenuItem::with_id(&window, "quit", "Quit Fermata", true, Some("CmdOrCtrl+Q"))?,
         ],
     )?;
@@ -148,6 +152,9 @@ pub fn run() {
             }
             "updates" => {
                 let _ = app.emit("check-updates", ());
+            }
+            "discard-session" => {
+                let _ = app.emit("discard-session", ());
             }
             "quit" => app.exit(0),
             _ => {}
