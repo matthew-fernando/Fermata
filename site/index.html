@@ -122,13 +122,34 @@
       color: var(--muted);
     }
 
+    /* Download for Mac on its own line, the other two smaller beneath it */
     .actions {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      margin-top: 34px;
+    }
+
+    .actions-secondary {
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
-      gap: 12px;
-      margin-top: 34px;
+      gap: 10px;
     }
+
+    .actions-secondary .btn {
+      padding: 8px 18px;
+      font-size: 0.92rem;
+    }
+
+    .btn-large {
+      padding: 14px 34px;
+      font-size: 1.2rem;
+      gap: 11px;
+    }
+
+    .btn-large svg { width: 20px; height: 20px; }
 
     .btn {
       display: inline-flex;
@@ -730,15 +751,17 @@
       <p class="tagline">A minimal menu bar break timer for macOS. Work earns break time, and you decide when to take it.</p>
 
       <div class="actions">
-        <a class="btn btn-primary" id="download" href="https://github.com/matthew-fernando/Fermata/releases/latest">
+        <a class="btn btn-primary btn-large" id="download" href="https://github.com/matthew-fernando/Fermata/releases/latest">
           <svg aria-hidden="true"><use href="#i-apple" /></svg>
           <span id="download-label">Download for Mac</span>
         </a>
+        <div class="actions-secondary">
         <a class="btn btn-secondary" href="https://app.fermata.study">Use Web Version</a>
         <a class="btn btn-secondary" href="https://github.com/matthew-fernando/Fermata">
           <svg aria-hidden="true"><use href="#i-github" /></svg>
           View on GitHub
         </a>
+        </div>
       </div>
       <p class="meta"><span id="version">Latest release</span> · Universal (Apple Silicon and Intel) · Free</p>
 
