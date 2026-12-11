@@ -18,6 +18,13 @@ export function updateBrowserTab(time: string, stage: RestStage | 'pause'): void
 	lastStage = stage;
 
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>*{fill:#111}@media (prefers-color-scheme:dark){*{fill:#f4f4f2}}</style>${STAGE_SHAPES[stage]}</svg>`;
-	const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-	if (icon) icon.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+	// Browsers often keep showing the old icon when only href changes, so swap
+	// in a new link element. The home screen icon (apple-touch-icon and the
+	// manifest) is separate and always stays the Fermata logo.
+	const icon = document.createElement('link');
+	icon.rel = 'icon';
+	icon.type = 'image/svg+xml';
+	icon.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+	document.querySelectorAll('link[rel="icon"]').forEach((old) => old.remove());
+	document.head.appendChild(icon);
 }
