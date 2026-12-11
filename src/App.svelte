@@ -432,7 +432,7 @@
 
   $effect(() => {
     if (isDesktop) return;
-    updateBrowserTab(formatTime(state.breakBalance), state.mode === 'idle' ? 'pause' : logoStage);
+    updateBrowserTab(formatTime(state.breakBalance));
     document.documentElement.dataset.theme = state.theme;
   });
 
