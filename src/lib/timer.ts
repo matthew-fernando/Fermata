@@ -27,6 +27,8 @@ interface TimerState {
 	hasSeenIntro: boolean;
 	// Progress bar's right-hand time: countdown to the long break, or the threshold itself
 	progressShowsThreshold: boolean;
+	// Update banner closed with Later: hidden for this version until `until` (ms)
+	updateSnooze: { version: string; until: number } | null;
 	// History of the session in progress, saved when it's ended
 	session: SessionLog | null;
 }

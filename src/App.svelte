@@ -36,6 +36,7 @@
     alwaysOnTop: false,
     hasSeenIntro: false,
     progressShowsThreshold: false,
+    updateSnooze: null,
     session: null
   });
 
@@ -61,9 +62,22 @@
   let windowVisible = true;
 
   // Update found by the launch check or the menu's Check for Updates.
-  // Dismissing the banner lasts until the app is quit and reopened.
   let availableUpdate = $state<Update | null>(null);
-  let bannerDismissed = $state(false);
+  // Version whose banner was closed; a newer version shows the banner again
+  // Later snoozes the banner for a day; a newer version shows it right away.
+  // `now` ticks each minute so the banner comes back when the day is up.
+  const UPDATE_SNOOZE_MS = 24 * 60 * 60 * 1000;
+  let now = $state(Date.now());
+  let showUpdateBanner = $derived(
+    !!availableUpdate &&
+      !(state.updateSnooze && state.updateSnooze.version === availableUpdate.version && now < state.updateSnooze.until)
+  );
+
+  function snoozeUpdate() {
+    if (!availableUpdate) return;
+    state.updateSnooze = { version: availableUpdate.version, until: Date.now() + UPDATE_SNOOZE_MS };
+    saveState(state);
+  }
   let updating = $state(false);
   let lastTrayText = "";
   let lastTrayIcon = "fermata";
@@ -143,11 +157,13 @@
 
     // Check quietly on launch, then every 6 hours for long-running sessions
     if (isDesktop) checkForUpdates(false);
+    const clockId = setInterval(() => now = Date.now(), 60 * 1000);
     const updateCheckId = isDesktop ? setInterval(() => checkForUpdates(false), 6 * 60 * 60 * 1000) : undefined;
 
     return () => {
       clearInterval(intervalId);
       clearInterval(updateCheckId);
+      clearInterval(clockId);
       unlisteners.forEach((unlistener) => unlistener.then((unlisten) => unlisten()));
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
@@ -503,17 +519,13 @@
 />
 
 <main class="app" class:web={!isDesktop} data-theme={state.theme} onmousedown={handleDrag} role="presentation">
-  {#if availableUpdate && !bannerDismissed}
+  {#if availableUpdate && showUpdateBanner}
     <div class="update-banner" role="status">
       <span class="banner-text">Update available <span class="banner-version">v{availableUpdate.version}</span></span>
       <button class="banner-action" onclick={installUpdate} disabled={updating}>
         {updating ? 'Updating…' : 'Update Now'}
       </button>
-      <button class="banner-close" onclick={() => bannerDismissed = true} aria-label="Dismiss update banner">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M7 7 L17 17 M17 7 L7 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-        </svg>
-      </button>
+      <button class="banner-later" onclick={snoozeUpdate} title="Remind me in a day">Later</button>
     </div>
   {/if}
 
@@ -621,27 +633,25 @@
       </div>
 
       <div class="controls">
-        <!-- Clicking the active mode pauses it -->
+        <!-- The current mode is highlighted; hovering it shows pause, and clicking pauses -->
         <button
           class="control"
           class:active={state.mode === 'onBreak'}
           onclick={() => handleAction(state.mode === 'onBreak' ? startIdle : startBreak)}
           aria-label={state.mode === 'onBreak' ? 'Pause' : 'Break'}
         >
-          {@render fermataIcon()}
+          <span class="icon-normal">{@render fermataIcon()}</span>
+          <span class="icon-pause">{@render pauseIcon()}</span>
           <span class="tip">{state.mode === 'onBreak' ? 'Pause' : 'Break'}</span>
         </button>
-        <!-- Shows pause while working, in the normal outline style -->
         <button
           class="control"
+          class:active={state.mode === 'working'}
           onclick={() => handleAction(state.mode === 'working' ? startIdle : startWork)}
           aria-label={state.mode === 'working' ? 'Pause' : 'Work'}
         >
-          {#if state.mode === 'working'}
-            {@render pauseIcon()}
-          {:else}
-            {@render noteIcon()}
-          {/if}
+          <span class="icon-normal">{@render noteIcon()}</span>
+          <span class="icon-pause">{@render pauseIcon()}</span>
           <span class="tip">{state.mode === 'working' ? 'Pause' : 'Work'}</span>
         </button>
       </div>
@@ -841,8 +851,9 @@
     .app.web .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 
-  /* Touchscreens can't hover to reveal these */
-  @media (hover: none), (max-width: 500px) {
+  /* Touchscreens can't hover to reveal these. (Not a width rule: the Mac
+     window is 470px wide and would match it.) */
+  @media (hover: none) {
     .app .chrome-btn { opacity: 1; }
   }
 
@@ -914,16 +925,15 @@
   .banner-action:hover { opacity: 0.85; }
   .banner-action:disabled { opacity: 0.6; cursor: default; }
 
-  .banner-close {
-    width: 20px;
-    height: 20px;
-    padding: 3px;
-    border-radius: 5px;
-    opacity: 0.7;
+  .banner-later {
+    padding: 3px 6px;
+    font-size: 0.75rem;
+    font-style: italic;
+    opacity: 0.75;
     transition: opacity 0.15s ease;
   }
 
-  .banner-close:hover { opacity: 1; }
+  .banner-later:hover { opacity: 1; }
 
   /* Header: no banner, just floating controls */
   header {
@@ -1168,6 +1178,12 @@
   }
 
   .control:hover .tip { opacity: 1; }
+
+  .icon-normal,
+  .icon-pause { display: block; width: 100%; height: 100%; }
+  .icon-pause { display: none; }
+  .control.active:hover .icon-normal { display: none; }
+  .control.active:hover .icon-pause { display: block; }
 
   .chrome-btn:disabled { cursor: default; }
   .chrome-btn:disabled:hover { color: var(--muted); background: none; }
