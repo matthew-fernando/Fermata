@@ -1599,19 +1599,21 @@
     top: 0;
     bottom: 0;
     background: var(--fg);
-    animation: 0.75s cubic-bezier(0.65, 0, 0.35, 1) 1.75s forwards;
   }
+
+  /* Full shorthand on each panel: a shorthand without a name gets minified
+     to "animation: none" in the release build, which dropped the split */
 
   .end-panel.left {
     left: 0;
     width: calc(50% - 3.5px);
-    animation-name: end-split-left;
+    animation: end-split-left 0.75s cubic-bezier(0.65, 0, 0.35, 1) 1.75s forwards;
   }
 
   .end-panel.right {
     right: 0;
     width: calc(50% + 3.5px);
-    animation-name: end-split-right;
+    animation: end-split-right 0.75s cubic-bezier(0.65, 0, 0.35, 1) 1.75s forwards;
   }
 
   @keyframes end-split-left { to { transform: translateX(-100%); } }
