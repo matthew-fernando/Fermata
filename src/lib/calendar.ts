@@ -1,6 +1,6 @@
 import { segmentEnd, type SegmentMode, type SessionLog } from './session';
 
-// Work and break time placed on the calendar, for the Week and Month views
+// Work and break time placed on the calendar, for the Day, Week and Month views
 
 const HOUR = 3600 * 1000;
 

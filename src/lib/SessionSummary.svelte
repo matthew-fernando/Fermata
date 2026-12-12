@@ -3,12 +3,18 @@
   import { summarize, sessionStart, sessionEnd, type SessionLog } from './session';
   import { formatClock, formatDuration, formatPercent, formatTime } from './utils';
 
-  let { log, averageEfficiency, editable = false, ontrim, ondelete }: {
+  // `live`: the session still running, opened with the Stats button. It has no
+  // final balance yet and no extra stats. The arrows step to the sessions
+  // before and after this one.
+  let { log, averageEfficiency, live = false, editable = false, ontrim, ondelete, onprev, onnext }: {
     log: SessionLog;
     averageEfficiency: number | null;
+    live?: boolean;
     editable?: boolean;
     ontrim?: (at: number) => void;
     ondelete?: () => void;
+    onprev?: () => void;
+    onnext?: () => void;
   } = $props();
 
   let showMore = $state(false);
@@ -20,7 +26,19 @@
 
 <section class="summary">
   <div class="when">
-    <span>{date} · {formatClock(sessionStart(log))} – {formatClock(sessionEnd(log))}</span>
+    <button class="arrow" onclick={onprev} disabled={!onprev} aria-label="Previous session" title="Previous Session">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 L8.5 12 L14.5 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+    </button>
+    <span class="when-text">
+      {#if live}
+        <span class="live-dot"></span>{date} · {formatClock(sessionStart(log))} – Now
+      {:else}
+        {date} · {formatClock(sessionStart(log))} – {formatClock(sessionEnd(log))}
+      {/if}
+    </span>
+    <button class="arrow" onclick={onnext} disabled={!onnext} aria-label="Next session" title="Next Session">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6 L15.5 12 L9.5 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+    </button>
     {#if ondelete}
       <button class="delete" onclick={ondelete} aria-label="Delete this session" title="Delete Session">
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -30,7 +48,7 @@
     {/if}
   </div>
 
-  <div class="headline">
+  <div class="headline" class:live>
     <div class="metric">
       <span class="label">Total Work</span>
       <span class="value">{formatDuration(s.work)}</span>
@@ -44,14 +62,17 @@
       <span class="value">{formatPercent(s.efficiency)}</span>
       <span class="sub">avg {formatPercent(averageEfficiency)}</span>
     </div>
-    <div class="metric">
-      <span class="label">Final Balance</span>
-      <span class="value" class:negative={s.finalBalance <= -1}>{formatTime(s.finalBalance)}</span>
-    </div>
+    {#if !live}
+      <div class="metric">
+        <span class="label">Final Balance</span>
+        <span class="value" class:negative={s.finalBalance <= -1}>{formatTime(s.finalBalance)}</span>
+      </div>
+    {/if}
   </div>
 
   <BalanceGraph {log} {editable} {ontrim} />
 
+  {#if !live}
   <button class="more-toggle" onclick={() => showMore = !showMore} aria-expanded={showMore}>
     {showMore ? 'Show fewer stats' : 'Show more stats'}
   </button>
@@ -70,6 +91,7 @@
       </div>
     </div>
   {/if}
+  {/if}
 </section>
 
 <style>
@@ -81,11 +103,45 @@
 
   .when {
     position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 4px;
     font-size: 0.72rem;
     font-style: italic;
     color: var(--muted);
-    text-align: center;
   }
+
+  .when-text {
+    min-width: 200px;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  .live-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: var(--work);
+    vertical-align: 1px;
+    animation: live-pulse 2s ease-in-out infinite;
+  }
+
+  @keyframes live-pulse { 50% { opacity: 0.35; } }
+
+  .arrow {
+    width: 18px;
+    height: 18px;
+    padding: 2px;
+    border-radius: 5px;
+    color: var(--muted);
+  }
+
+  .arrow:hover:not(:disabled) { color: var(--fg); background: var(--hover); }
+  .arrow:disabled { opacity: 0.3; cursor: default; }
+  .arrow svg { width: 100%; height: 100%; display: block; }
 
   .delete {
     position: absolute;
@@ -110,11 +166,17 @@
     .delete { opacity: 1; }
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .live-dot { animation: none; }
+  }
+
   .headline {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
+
+  .headline.live { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
   .metric {
     display: flex;

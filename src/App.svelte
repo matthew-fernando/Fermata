@@ -3,11 +3,11 @@
   import { loadState, saveState } from './lib/store';
   import { formatClock, formatTime } from './lib/utils';
   import { updateBrowserTab } from './lib/browserTab';
-  import { averageEfficiency, sessionEnd, trimSession, type SessionLog } from './lib/session';
+  import { averageEfficiency, sessionEnd, sessionStart, trimSession, type SessionLog } from './lib/session';
+  import { startOfDay } from './lib/calendar';
   import { deleteSession, loadSessions, saveSession } from './lib/history';
   import SessionSummary from './lib/SessionSummary.svelte';
   import StatsView from './lib/StatsView.svelte';
-  import DaySessions from './lib/DaySessions.svelte';
   import { untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { getVersion } from '@tauri-apps/api/app';
@@ -40,16 +40,36 @@
     session: null
   });
 
-  type View = 'main' | 'settings' | 'howItWorks' | 'summary' | 'stats' | 'day' | 'backdate';
+  type View = 'main' | 'settings' | 'howItWorks' | 'summary' | 'stats' | 'backdate';
   let currentView = $state<View>('main');
 
   // Ended sessions, loaded when the summary or stats need them
   let history = $state<SessionLog[]>([]);
-  // The summary on screen; only the one just ended can be trimmed
+  // The summary on screen; only the one just ended can be trimmed.
+  // `live` shows the session still running, straight from the timer.
   let summary = $state<{ log: SessionLog; editable: boolean } | null>(null);
-  let statsRange = $state<'week' | 'month'>('week');
+  let summaryLive = $state(false);
+  // Where Back goes from a summary: the timer, or the stats it was opened from
+  let summaryFrom = $state<'main' | 'stats'>('main');
+  let justEndedId: string | null = null;
+  let statsRange = $state<'day' | 'week' | 'month'>('week');
   let statsAnchor = $state(Date.now());
-  let selectedDay = $state(0);
+  // A day opened from the Week or Month view goes back there
+  let dayOpenedFrom = $state<'week' | 'month' | null>(null);
+
+  let liveSession = $derived(state.session && state.session.activeSeconds > 0 ? state.session : null);
+  let shownLog = $derived(summaryLive ? liveSession : summary?.log ?? null);
+  // Every session in order, the running one last, for the summary's arrows
+  let sessionOrder = $derived(liveSession ? [...history.filter((l: SessionLog) => l.id !== liveSession.id), liveSession] : history);
+  let shownIndex = $derived(shownLog ? sessionOrder.findIndex((l: SessionLog) => l.id === shownLog.id) : -1);
+
+  // The running session was discarded while its stats were open
+  $effect(() => {
+    if (currentView === 'summary' && !shownLog) {
+      summaryLive = false;
+      currentView = 'main';
+    }
+  });
   let webMenuOpen = $state(false);
 
   // Long break reward: what's on screen now, and whether the balance is doing its
@@ -263,7 +283,10 @@
     if (!log || log.activeSeconds === 0) return;
     await saveSession(log);
     history = await loadSessions();
+    justEndedId = log.id;
     summary = { log, editable: true };
+    summaryLive = false;
+    summaryFrom = 'main';
     currentView = 'summary';
     playEndAnimation();
   }
@@ -316,8 +339,8 @@
     await deleteSession(log.id);
     history = await loadSessions();
     if (currentView === 'summary') {
-      // A just-ended session goes back to the timer; an older one to its day
-      currentView = summary?.editable ? 'main' : 'day';
+      // Back to wherever the summary was opened from
+      currentView = summaryFrom === 'stats' ? 'stats' : 'main';
       summary = null;
     }
   }
@@ -388,16 +411,55 @@
     celebrateIfVisible();
   }
 
+  // During a session the Stats button shows that session as it runs;
+  // otherwise (or from there) all stats
   async function openStats() {
     history = await loadSessions();
+    if (liveSession && currentView === 'main') {
+      summary = null;
+      summaryLive = true;
+      summaryFrom = 'main';
+      currentView = 'summary';
+      return;
+    }
     statsAnchor = Date.now();
+    dayOpenedFrom = null;
     currentView = 'stats';
   }
 
+  // Opens a session's summary; the running session shows live
+  function showSession(log: SessionLog) {
+    if (liveSession && log.id === liveSession.id) {
+      summary = null;
+      summaryLive = true;
+    } else {
+      summary = { log, editable: log.id === justEndedId };
+      summaryLive = false;
+    }
+    // Back from a summary opened in the stats lands on that session's day
+    if (summaryFrom === 'stats') {
+      statsRange = 'day';
+      statsAnchor = startOfDay(sessionStart(log));
+    }
+  }
+
+  function stepSession(direction: number) {
+    const log = sessionOrder[shownIndex + direction];
+    if (shownIndex >= 0 && log) showSession(log);
+  }
+
   function goBack() {
-    if (currentView === 'summary' && summary && !summary.editable) currentView = 'day';
-    else if (currentView === 'day') currentView = 'stats';
-    else currentView = 'main';
+    if (currentView === 'summary' && summaryFrom === 'stats') {
+      currentView = 'stats';
+    } else if (currentView === 'stats' && statsRange === 'day' && dayOpenedFrom) {
+      statsRange = dayOpenedFrom;
+      dayOpenedFrom = null;
+    } else {
+      // Only right after ending can a session be trimmed
+      if (currentView === 'summary') justEndedId = null;
+      summaryLive = false;
+      currentView = 'main';
+    }
   }
 
   // 1 min rest per 5 min work, plus a 20 min long break every 100 min
@@ -483,9 +545,41 @@
     await invoke('show_menu', { x: rect.left, y: rect.bottom + 4 });
   }
 
+  // Header tips wait 1.5 s the first time. Once one has shown, the user is
+  // reading labels, so the next button's tip shows right away. Leaving the
+  // buttons for a second resets the wait.
+  const TIP_DELAY_MS = 1500;
+  const TIP_COOLDOWN_MS = 1000;
+  let tipsWarm = $state(false);
+  let tipWarmTimeoutId: ReturnType<typeof setTimeout> | undefined;
+  let tipCoolTimeoutId: ReturnType<typeof setTimeout> | undefined;
+
+  function tipOver(e: PointerEvent) {
+    if (!(e.target as HTMLElement).closest('.chrome-btn')) return;
+    clearTimeout(tipCoolTimeoutId);
+    if (tipsWarm) return;
+    clearTimeout(tipWarmTimeoutId);
+    tipWarmTimeoutId = setTimeout(() => tipsWarm = true, TIP_DELAY_MS);
+  }
+
+  function tipOut(e: PointerEvent) {
+    const from = (e.target as HTMLElement).closest('.chrome-btn');
+    if (!from || from.contains(e.relatedTarget as Node | null)) return;
+    clearTimeout(tipWarmTimeoutId);
+    clearTimeout(tipCoolTimeoutId);
+    tipCoolTimeoutId = setTimeout(() => tipsWarm = false, TIP_COOLDOWN_MS);
+  }
+
   // No native app menu in a menu bar only app, so shortcuts are handled here
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') webMenuOpen = false;
+    // Left and right arrows step through sessions on a summary
+    if (currentView === 'summary' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && !e.altKey && !e.ctrlKey
+      && !(e.target as HTMLElement).closest('input, select, textarea')) {
+      stepSession(e.key === 'ArrowLeft' ? -1 : 1);
+      e.preventDefault();
+      return;
+    }
     // Browsers keep Cmd+W and Cmd+Q for themselves, so the web version leaves them alone
     if (!isDesktop && e.key !== ',') return;
     if (!e.metaKey || e.ctrlKey || e.altKey) return;
@@ -595,7 +689,7 @@
   }}
 />
 
-<main class="app" class:web={!isDesktop} class:hover-stale={hoverStale} data-theme={state.theme} onmousedown={handleDrag} onmousemove={() => { if (hoverStale) hoverStale = false; }} role="presentation">
+<main class="app" class:web={!isDesktop} class:hover-stale={hoverStale} class:tips-warm={tipsWarm} data-theme={state.theme} onmousedown={handleDrag} onmousemove={() => { if (hoverStale) hoverStale = false; }} role="presentation">
   {#if availableUpdate && showUpdateBanner}
     <div class="update-banner" role="status">
       <span class="banner-text">Update available <span class="banner-version">v{availableUpdate.version}</span></span>
@@ -606,7 +700,8 @@
     </div>
   {/if}
 
-  <header>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <header onpointerover={tipOver} onpointerout={tipOut}>
     {#if currentView !== 'main'}
       <button class="chrome-btn" onclick={goBack} aria-label="Back" title="Back">
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -643,6 +738,14 @@
             <path d="M6 18.5 V12.5 M12 18.5 V6 M18 18.5 V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
           </svg>
           <span class="tip tip-end">Stats</span>
+        </button>
+      {:else if currentView === 'summary' && summaryFrom === 'main'}
+        <!-- From the running or just-ended session, the same button opens all stats -->
+        <button class="chrome-btn" onclick={openStats} aria-label="All stats">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 18.5 V12.5 M12 18.5 V6 M18 18.5 V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+          <span class="tip tip-end">All Stats</span>
         </button>
       {/if}
       <div class="menu-anchor">
@@ -759,7 +862,7 @@
       </div>
       <div class="guide-row">
         <span class="guide-icon">{@render endIcon()}</span>
-        <p><strong>End Session</strong> to see how it went. Stats shows your past sessions by week and month.</p>
+        <p><strong>End Session</strong> to see how it went. Stats shows the session as it goes, and past ones by day, week and month.</p>
       </div>
       <div class="guide-footer">
         <span class="hint">
@@ -796,16 +899,25 @@
       </div>
     </section>
 
-  {:else if currentView === 'summary' && summary}
+  {:else if currentView === 'summary' && shownLog}
     <section class="scroll-view">
-      <SessionSummary
-        log={summary.log}
-        averageEfficiency={averageEfficiency(history)}
-        editable={summary.editable}
-        ontrim={trimSummary}
-        ondelete={() => summary && removeSession(summary.log)}
-      />
+      {#key shownLog.id}
+        <SessionSummary
+          log={shownLog}
+          live={summaryLive}
+          averageEfficiency={averageEfficiency(history)}
+          editable={!summaryLive && !!summary?.editable}
+          ontrim={trimSummary}
+          ondelete={summaryLive ? undefined : () => summary && removeSession(summary.log)}
+          onprev={shownIndex > 0 ? () => stepSession(-1) : undefined}
+          onnext={shownIndex >= 0 && shownIndex < sessionOrder.length - 1 ? () => stepSession(1) : undefined}
+        />
+      {/key}
     </section>
+
+  {:else if currentView === 'summary'}
+    <!-- Nothing to show (the running session was discarded); the effect above goes back -->
+    <section class="scroll-view"></section>
 
   {:else if currentView === 'stats'}
     <section class="scroll-view">
@@ -813,16 +925,9 @@
         logs={history}
         bind:range={statsRange}
         bind:anchor={statsAnchor}
-        onopenday={(day) => { selectedDay = day; currentView = 'day'; }}
-      />
-    </section>
-
-  {:else if currentView === 'day'}
-    <section class="scroll-view">
-      <DaySessions
-        logs={history}
-        bind:dayStart={selectedDay}
-        onopen={(log) => { summary = { log, editable: false }; currentView = 'summary'; }}
+        onopenday={(day) => { dayOpenedFrom = statsRange === 'day' ? null : statsRange; statsRange = 'day'; statsAnchor = day; }}
+        onrange={() => dayOpenedFrom = null}
+        onopen={(log) => { summaryFrom = 'stats'; showSession(log); currentView = 'summary'; }}
         ondelete={removeSession}
       />
     </section>
@@ -1333,6 +1438,9 @@
     opacity: 1;
     transition-delay: 1.5s;
   }
+
+  /* Once a tip has shown, the next button's shows right away */
+  .app.tips-warm .chrome-btn:hover .tip { transition-delay: 0s; }
 
   /* Corner buttons: anchor tips to the outer edge so they stay inside the window */
   .tip-start {

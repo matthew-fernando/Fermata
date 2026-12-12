@@ -194,6 +194,58 @@ function balancePieces(log: SessionLog): GraphPiece[] {
 	return pieces;
 }
 
+// The same balance line on the wall clock, for the Day graph: x is time of day,
+// so a pause is a flat stretch between segments
+interface TimelinePiece {
+	kind: SegmentMode | "bonus" | "pause";
+	t0: number;
+	t1: number;
+	y0: number;
+	y1: number;
+}
+
+function balanceTimeline(log: SessionLog): TimelinePiece[] {
+	const pieces: TimelinePiece[] = [];
+	const bonuses = [...log.bonuses].sort((a, b) => a.at - b.at);
+	let bonusIndex = 0;
+	let run = 0;
+	let y = log.startBalance;
+	let lastEnd: number | null = null;
+
+	const addBonuses = (upTo: number, t: number) => {
+		while (bonusIndex < bonuses.length && bonuses[bonusIndex].at <= upTo) {
+			const b = bonuses[bonusIndex++];
+			pieces.push({ kind: "bonus", t0: t, t1: t, y0: y, y1: y + b.amount });
+			y += b.amount;
+		}
+	};
+
+	for (const seg of log.segments) {
+		if (lastEnd !== null && seg.start > lastEnd) {
+			pieces.push({ kind: "pause", t0: lastEnd, t1: seg.start, y0: y, y1: y });
+		}
+		const rate = seg.mode === "work" ? 1 / seg.ratio : -1;
+		const segRun = run;
+		const end = run + seg.seconds;
+		const clock = (r: number) => seg.start + (r - segRun) * 1000;
+		while (bonusIndex < bonuses.length && bonuses[bonusIndex].at < end) {
+			const at = Math.max(run, bonuses[bonusIndex].at);
+			if (at > run) {
+				pieces.push({ kind: seg.mode, t0: clock(run), t1: clock(at), y0: y, y1: y + (at - run) * rate });
+				y += (at - run) * rate;
+				run = at;
+			}
+			addBonuses(at, clock(at));
+		}
+		pieces.push({ kind: seg.mode, t0: clock(run), t1: clock(end), y0: y, y1: y + (end - run) * rate });
+		y += (end - run) * rate;
+		run = end;
+		lastEnd = segmentEnd(seg);
+		addBonuses(run, lastEnd);
+	}
+	return pieces;
+}
+
 // Wall clock time at a number of running seconds into the session
 function clockAt(log: SessionLog, at: number): number {
 	let elapsed = 0;
@@ -214,6 +266,6 @@ function sanitizeSession(value: unknown): SessionLog | null {
 
 export {
 	newSession, recordSecond, sessionStart, sessionEnd, segmentEnd, summarize, averageEfficiency,
-	trimSession, balancePieces, clockAt, sanitizeSession
+	trimSession, balancePieces, balanceTimeline, clockAt, sanitizeSession
 };
-export type { SegmentMode, Segment, Bonus, SessionLog, SessionSummary, GraphPiece };
+export type { SegmentMode, Segment, Bonus, SessionLog, SessionSummary, GraphPiece, TimelinePiece };

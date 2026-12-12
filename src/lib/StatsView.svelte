@@ -1,22 +1,37 @@
 <script lang="ts">
   import TimeStrip from './TimeStrip.svelte';
+  import DayGraph from './DayGraph.svelte';
+  import DaySessions from './DaySessions.svelte';
   import { addDays, addMonths, dayData, firstHour, hourOf, startOfDay, startOfMonth, startOfWeek, type DayData } from './calendar';
   import type { SessionLog } from './session';
   import { formatDuration, formatPercent } from './utils';
 
+  // Day: the whole day on one balance graph, with its sessions listed below.
   // Week: a row per day with its work and breaks by time of day.
   // Month: a calendar with the same strip in miniature. Tapping a day opens it.
-  let { logs, range = $bindable('week'), anchor = $bindable(Date.now()), onopenday }: {
+  type Range = 'day' | 'week' | 'month';
+  let { logs, range = $bindable('week'), anchor = $bindable(Date.now()), onopenday, onrange, onopen, ondelete }: {
     logs: SessionLog[];
-    range?: 'week' | 'month';
+    range?: Range;
     anchor?: number;
     onopenday: (dayStart: number) => void;
+    // The range was picked with the D / W / M buttons
+    onrange?: (range: Range) => void;
+    onopen: (log: SessionLog) => void;
+    ondelete: (log: SessionLog) => void;
   } = $props();
 
   const today = startOfDay(Date.now());
+  const ranges: { id: Range; name: string }[] = [
+    { id: 'day', name: 'Day' },
+    { id: 'week', name: 'Week' },
+    { id: 'month', name: 'Month' }
+  ];
 
-  let periodStart = $derived(range === 'week' ? startOfWeek(anchor) : startOfMonth(anchor));
-  let periodEnd = $derived(range === 'week' ? addDays(periodStart, 7) : addMonths(periodStart, 1));
+  let periodStart = $derived(range === 'day' ? startOfDay(anchor) : range === 'week' ? startOfWeek(anchor) : startOfMonth(anchor));
+  let periodEnd = $derived(range === 'day' ? addDays(periodStart, 1) : range === 'week' ? addDays(periodStart, 7) : addMonths(periodStart, 1));
+  // The session hovered in the Day list or graph
+  let highlight = $state<string | null>(null);
 
   let days = $derived.by(() => {
     const list: DayData[] = [];
@@ -36,6 +51,11 @@
 
   let label = $derived.by(() => {
     if (range === 'month') return new Date(periodStart).toLocaleDateString([], { month: 'long', year: 'numeric' });
+    if (range === 'day') {
+      const d = new Date(periodStart);
+      const thisYear = d.getFullYear() === new Date().getFullYear();
+      return d.toLocaleDateString([], thisYear ? { weekday: 'short', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+    }
     const last = addDays(periodStart, 6);
     const a = new Date(periodStart);
     const b = new Date(last);
@@ -63,7 +83,8 @@
   }
 
   function step(direction: number) {
-    anchor = range === 'week' ? addDays(periodStart, 7 * direction) : addMonths(periodStart, direction);
+    anchor = range === 'day' ? addDays(periodStart, direction) : range === 'week' ? addDays(periodStart, 7 * direction) : addMonths(periodStart, direction);
+    highlight = null;
   }
 
   function hourLabel(h: number) {
@@ -79,8 +100,15 @@
 <section class="stats-view">
   <div class="toolbar">
     <div class="segmented" role="group" aria-label="Range">
-      <button class:selected={range === 'week'} onclick={() => range = 'week'}>Week</button>
-      <button class:selected={range === 'month'} onclick={() => range = 'month'}>Month</button>
+      <!-- Only the selected range is spelled out: Day | W | M -->
+      {#each ranges as r}
+        <button
+          class:selected={range === r.id}
+          onclick={() => { range = r.id; onrange?.(r.id); }}
+          aria-label={r.name}
+          title={range === r.id ? undefined : r.name}
+        >{range === r.id ? r.name : r.name[0]}</button>
+      {/each}
     </div>
     <div class="nav">
       <button class="arrow" onclick={() => step(-1)} aria-label="Previous {range}">
@@ -89,7 +117,7 @@
       {#if range === 'month'}
         <!-- Click the month to jump straight to any month and year -->
         <div class="picker-anchor">
-          <button class="period period-btn" class:open={pickerOpen} onclick={openPicker} aria-expanded={pickerOpen}>{label}</button>
+          <button class="period wide period-btn" class:open={pickerOpen} onclick={openPicker} aria-expanded={pickerOpen}>{label}</button>
           {#if pickerOpen}
             <div class="picker" role="dialog" aria-label="Choose a month">
               <div class="picker-year">
@@ -127,7 +155,13 @@
     </div>
   </div>
 
-  {#if range === 'week'}
+  {#if range === 'day'}
+    {@const day = days[0]}
+    {#if day.sessions.length > 0}
+      <DayGraph logs={day.sessions} dayStart={day.start} bind:highlight {onopen} />
+    {/if}
+    <DaySessions sessions={day.sessions} bind:highlight {onopen} {ondelete} />
+  {:else if range === 'week'}
     <div class="week">
       <div class="week-row axis">
         <span></span>
@@ -202,7 +236,8 @@
   }
 
   .segmented button {
-    padding: 2px 9px;
+    min-width: 26px;
+    padding: 2px 8px;
     font-size: 0.74rem;
     transition: background 0.15s ease, color 0.15s ease;
   }
@@ -221,12 +256,15 @@
 
   .period {
     display: block;
-    width: 122px;
+    width: 104px;
     text-align: center;
     white-space: nowrap;
     font-size: 0.82rem;
     font-style: italic;
   }
+
+  /* Room for the longest month name */
+  .period.wide { width: 122px; }
 
   .arrow {
     width: 20px;
@@ -292,7 +330,8 @@
 
   .totals {
     display: flex;
-    gap: 9px;
+    gap: 8px;
+    white-space: nowrap;
     font-size: 0.74rem;
     font-variant-numeric: lining-nums tabular-nums;
   }
