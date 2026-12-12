@@ -1,9 +1,9 @@
 <script lang="ts">
   import { tick, startWork, startBreak, startIdle, resetTimers, restStage, POMODORO_SETTINGS, MAX_RATIO, type TimerState } from './lib/timer';
   import { loadState, saveState } from './lib/store';
-  import { formatTime } from './lib/utils';
+  import { formatClock, formatTime } from './lib/utils';
   import { updateBrowserTab } from './lib/browserTab';
-  import { averageEfficiency, trimSession, type SessionLog } from './lib/session';
+  import { averageEfficiency, sessionEnd, trimSession, type SessionLog } from './lib/session';
   import { deleteSession, loadSessions, saveSession } from './lib/history';
   import SessionSummary from './lib/SessionSummary.svelte';
   import StatsView from './lib/StatsView.svelte';
@@ -40,7 +40,7 @@
     session: null
   });
 
-  type View = 'main' | 'settings' | 'howItWorks' | 'summary' | 'stats' | 'day';
+  type View = 'main' | 'settings' | 'howItWorks' | 'summary' | 'stats' | 'day' | 'backdate';
   let currentView = $state<View>('main');
 
   // Ended sessions, loaded when the summary or stats need them
@@ -60,6 +60,9 @@
   let celebrationTimeoutId: ReturnType<typeof setTimeout> | undefined;
   // document.hidden can lag behind hiding the window, so track that directly too
   let windowVisible = true;
+  // After closing with the ✕, the webview still thinks the pointer is over it
+  // when the window comes back; ignore hover until the mouse actually moves
+  let hoverStale = $state(false);
 
   // Update found by the launch check or the menu's Check for Updates.
   let availableUpdate = $state<Update | null>(null);
@@ -81,6 +84,7 @@
   let updating = $state(false);
   let lastTrayText = "";
   let lastTrayIcon = "fermata";
+  let lastTrayDimmed = false;
 
   $effect(() => {
     // untrack: reading `state` here must not make this effect re-run when the
@@ -232,11 +236,17 @@
       lastTrayText = trayText;
     }
 
-    // Paused shows a pause symbol instead of the rests
-    const trayIcon = state.mode === "idle" ? "pause" : restStage(state);
+    const trayIcon = restStage(state);
     if (trayIcon !== lastTrayIcon) {
       invoke('set_tray_icon', { stage: trayIcon }).catch(() => {});
       lastTrayIcon = trayIcon;
+    }
+
+    // Paused dims the whole menu bar item, icon and text
+    const dimmed = state.mode === "idle";
+    if (dimmed !== lastTrayDimmed) {
+      invoke('set_tray_dimmed', { dimmed }).catch(() => {});
+      lastTrayDimmed = dimmed;
     }
   }
 
@@ -310,6 +320,72 @@
       currentView = summary?.editable ? 'main' : 'day';
       summary = null;
     }
+  }
+
+  // "Forgot to start your Fermata?": start a fresh session from an earlier time,
+  // picked with a preset or the time field. Up to 2 hours back, and never
+  // before the last session ended. The start can't be changed afterward.
+  const BACKDATE_PRESETS = [5, 10, 15, 30];
+  const MAX_BACKDATE_MS = 2 * 60 * 60 * 1000;
+  let backdatePreset = $state<number | null>(null);
+  let backdateTime = $state('');
+  let lastSessionEnd = $state(0);
+
+  async function openBackdate() {
+    history = await loadSessions();
+    lastSessionEnd = Math.max(0, ...history.map(sessionEnd));
+    backdatePreset = null;
+    // Starts out at the current time, so Start Working works right away
+    backdateTime = clockValue(Date.now());
+    currentView = 'backdate';
+  }
+
+  function chooseBackdatePreset(minutes: number) {
+    backdatePreset = minutes;
+    backdateTime = clockValue(Date.now() - minutes * 60 * 1000);
+  }
+
+  // HH:MM for the time field
+  function clockValue(ms: number): string {
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  // The chosen start in ms; a time later than now means yesterday (just after midnight)
+  function backdateStartTime(): number | null {
+    if (backdatePreset !== null) return Date.now() - backdatePreset * 60 * 1000;
+    const match = /^(\d{1,2}):(\d{2})$/.exec(backdateTime);
+    // A blank or half-filled field just means now
+    if (!match) return Date.now();
+    const d = new Date();
+    d.setHours(Number(match[1]), Number(match[2]), 0, 0);
+    if (d.getTime() > Date.now()) d.setDate(d.getDate() - 1);
+    return d.getTime();
+  }
+
+  let backdateProblem = $derived.by(() => {
+    // Read so the check reruns when the choice changes
+    void backdatePreset; void backdateTime; void now;
+    const start = backdateStartTime();
+    if (start === null) return 'Pick a time';
+    if (Date.now() - start > MAX_BACKDATE_MS) return 'You can go back up to 2 hours';
+    if (start < lastSessionEnd) return `That's before your last session ended at ${formatClock(lastSessionEnd)}`;
+    return '';
+  });
+
+  function startBackdated() {
+    const start = backdateStartTime();
+    if (start === null || backdateProblem || state.session || state.mode !== 'idle') return;
+    const seconds = Math.floor((Date.now() - start) / 1000);
+    state = startWork(state);
+    // Run the missed seconds through the timer, so break time and long break
+    // bonuses come out as if it had been started on time
+    for (let i = 0; i < seconds; i++) state = tick(state, start + (i + 1) * 1000);
+    if (state.session && seconds >= 60) state.session.backdated = Math.round(seconds / 60);
+    saveState(state);
+    updateTray();
+    currentView = 'main';
+    celebrateIfVisible();
   }
 
   async function openStats() {
@@ -393,6 +469,7 @@
 
   async function hideWindow() {
     windowVisible = false;
+    hoverStale = true;
     await invoke('hide_window');
   }
 
@@ -518,7 +595,7 @@
   }}
 />
 
-<main class="app" class:web={!isDesktop} data-theme={state.theme} onmousedown={handleDrag} role="presentation">
+<main class="app" class:web={!isDesktop} class:hover-stale={hoverStale} data-theme={state.theme} onmousedown={handleDrag} onmousemove={() => { if (hoverStale) hoverStale = false; }} role="presentation">
   {#if availableUpdate && showUpdateBanner}
     <div class="update-banner" role="status">
       <span class="banner-text">Update available <span class="banner-version">v{availableUpdate.version}</span></span>
@@ -592,7 +669,7 @@
   </header>
 
   {#if currentView === 'main'}
-    <section class="main-view">
+    <section class="main-view" class:paused={state.mode === 'idle'}>
       <div class="balance">
         <span class="eyebrow">Break Balance</span>
         <span class="balance-value" class:pop={balancePop} class:negative={state.breakBalance <= -1} onanimationend={() => balancePop = false}>{@render time(state.breakBalance)}</span>
@@ -610,6 +687,14 @@
         </div>
       </div>
 
+      {#if !state.session && state.mode === 'idle'}
+        <!-- Fresh session: nothing to show on the bar yet, so offer a late start -->
+        <div class="progress-row">
+          <span></span>
+          <button class="forgot-link" onclick={openBackdate}>Forgot to start your Fermata?</button>
+          <span></span>
+        </div>
+      {:else}
       <!-- Like a playback bar: time worked toward the long break on the left,
            time left (or the goal itself, when clicked) on the right -->
       <div class="progress-row">
@@ -631,6 +716,7 @@
           {/if}
         </button>
       </div>
+      {/if}
 
       <div class="controls">
         <!-- The current mode is highlighted; hovering it shows pause, and clicking pauses -->
@@ -684,6 +770,29 @@
           {/if}
         </span>
         <button class="preset" onclick={() => currentView = 'main'}>Got It</button>
+      </div>
+    </section>
+
+  {:else if currentView === 'backdate'}
+    <section class="backdate-view">
+      <h2 class="backdate-title">When did you start working?</h2>
+      <div class="backdate-options">
+        <div class="chips" role="group" aria-label="Started this long ago">
+          {#each BACKDATE_PRESETS as minutes}
+            <button class="chip" class:selected={backdatePreset === minutes} onclick={() => chooseBackdatePreset(minutes)}>{minutes} min ago</button>
+          {/each}
+        </div>
+        <span class="backdate-at">
+          <span class="backdate-or">or at</span>
+          <input class="backdate-time" type="time" aria-label="Start time" bind:value={backdateTime} oninput={() => backdatePreset = null} />
+        </span>
+      </div>
+      <span class="hint backdate-hint" class:problem={backdateProblem && backdateTime}>
+        {backdateProblem && backdateTime ? backdateProblem : 'Up to 2 hours back. Break time and long breaks count from then.'}
+      </span>
+      <div class="guide-footer">
+        <span class="hint">The start time can't be changed once the session starts.</span>
+        <button class="preset" onclick={startBackdated} disabled={!!backdateProblem}>Start Working</button>
       </div>
     </section>
 
@@ -961,6 +1070,11 @@
   }
 
   .app:hover .chrome-btn { opacity: 1; }
+
+  /* Until the mouse moves after the window reopens, show nothing as hovered */
+  .app.hover-stale .chrome-btn,
+  .app.hover-stale:hover .chrome-btn { opacity: 0; background: none; }
+  .app.hover-stale .tip { display: none; }
   .chrome-btn:hover { color: var(--fg); background: var(--hover); }
   .chrome-btn:focus-visible { opacity: 1; outline: 1px solid var(--muted); }
   .chrome-btn.menu-open { opacity: 1; color: var(--fg); background: var(--hover); }
@@ -1058,6 +1172,13 @@
   /* The one color in the app: a negative balance means you're over on breaks */
   .balance-value.negative { color: var(--negative); }
 
+  /* Paused: the timers dim, like the menu bar icon */
+  .balance-value,
+  .stat-value { transition: opacity 0.2s ease; }
+  .main-view.paused .balance-value,
+  .main-view.paused .stat-value,
+  .main-view.paused .progress { opacity: 0.4; }
+
   @keyframes balance-pop {
     40% { transform: scale(1.1); }
   }
@@ -1105,7 +1226,13 @@
   }
 
   /* Taller than the bar so it's easy to hover */
-  .progress-hit { padding: 6px 0; }
+  .progress-hit {
+    display: flex;
+    align-items: center;
+    height: 18px;
+  }
+
+  .progress-hit .progress { width: 100%; }
 
   .progress-hit:hover .progress { height: 6px; border-radius: 3px; }
 
@@ -1420,6 +1547,75 @@
     .balance-value.pop { animation: none; }
     .floating-symbol { display: none; }
   }
+
+  .forgot-link {
+    justify-self: center;
+    font-size: 0.74rem;
+    font-style: italic;
+    color: var(--muted);
+    white-space: nowrap;
+    transition: color 0.15s ease;
+  }
+
+  .forgot-link:hover { color: var(--fg); }
+
+  /* Late start */
+  .backdate-view {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 14px;
+    padding-bottom: 10px;
+  }
+
+  .backdate-title {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 400;
+    font-style: italic;
+    text-align: center;
+  }
+
+  .backdate-options {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .chips { display: flex; gap: 6px; }
+
+  .chip {
+    padding: 4px 10px;
+    font-size: 0.78rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    white-space: nowrap;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .chip:hover { background: var(--hover); border-color: var(--muted); }
+  .chip.selected { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+
+  .backdate-at { display: flex; align-items: center; gap: 8px; }
+
+  .backdate-or { font-size: 0.78rem; font-style: italic; color: var(--muted); }
+
+  .backdate-time {
+    width: auto;
+    font-variant-numeric: lining-nums tabular-nums;
+    color-scheme: inherit;
+  }
+
+  .app[data-theme="dark"] .backdate-time { color-scheme: dark; }
+
+  .backdate-hint { text-align: center; }
+  .backdate-hint.problem { color: var(--negative); font-style: normal; }
+
+  .preset:disabled { opacity: 0.4; cursor: default; }
+  .preset:disabled:hover { background: none; border-color: var(--line); }
 
   /* Settings view */
   .settings-view {

@@ -66,8 +66,6 @@ fn tray_image_bytes(stage: &str) -> &'static [u8] {
         "quarter" => include_bytes!("../icons/tray-quarter.png"),
         "half" => include_bytes!("../icons/tray-half.png"),
         "whole" => include_bytes!("../icons/tray-whole.png"),
-        // Shown instead of the rests while the timer is paused
-        "pause" => include_bytes!("../icons/tray-pause.png"),
         _ => include_bytes!("../icons/tray.png"),
     }
 }
@@ -80,6 +78,23 @@ fn set_tray_icon(app: tauri::AppHandle, stage: String) -> tauri::Result<()> {
         tray.set_icon_as_template(true)?;
     }
     Ok(())
+}
+
+// Paused: the whole menu bar item (icon and text) fades to 40%
+#[tauri::command]
+fn set_tray_dimmed(app: tauri::AppHandle, dimmed: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(tray) = app.tray_by_id("fermata-tray") {
+        let _ = tray.with_inner_tray_icon(move |inner| {
+            use objc2::MainThreadMarker;
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            if let Some(button) = inner.ns_status_item().and_then(|item| item.button(mtm)) {
+                button.setAlphaValue(if dimmed { 0.4 } else { 1.0 });
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, dimmed);
 }
 
 #[tauri::command]
@@ -142,7 +157,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![update_tray_text, set_tray_icon, set_always_on_top, bring_to_front, hide_window, show_menu, quit_app, start_drag])
+        .invoke_handler(tauri::generate_handler![update_tray_text, set_tray_icon, set_tray_dimmed, set_always_on_top, bring_to_front, hide_window, show_menu, quit_app, start_drag])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "settings" => {
                 let _ = app.emit("open-settings", ());

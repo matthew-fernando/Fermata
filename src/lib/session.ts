@@ -26,6 +26,8 @@ interface SessionLog {
 	segments: Segment[];
 	bonuses: Bonus[];
 	activeSeconds: number;
+	// Minutes the start was moved back with "Forgot to start your Fermata?"
+	backdated?: number;
 }
 
 function newSession(startBalance: number): SessionLog {
