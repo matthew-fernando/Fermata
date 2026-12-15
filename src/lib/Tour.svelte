@@ -42,6 +42,7 @@
   // The element the card stays above (and centers on), if any: its top and center
   let ceiling = $state<{ top: number; centerX: number } | null>(null);
   let cardHeight = $state(110);
+  let probe = $state<HTMLDivElement>();
 
   // Measure the target whenever the step changes, and keep following it
   // (the window can resize on the web)
@@ -50,11 +51,17 @@
     const above = step.above;
     let frame = 0;
     const measure = () => {
+      // The web version is zoomed on big screens, so screen pixels from
+      // getBoundingClientRect are larger than the CSS pixels used to place
+      // things here. The probe is 100 CSS px wide, so it gives the ratio.
+      const scale = probe ? probe.getBoundingClientRect().width / 100 || 1 : 1;
       const base = root.getBoundingClientRect();
-      size = { width: base.width, height: base.height };
+      size = { width: base.width / scale, height: base.height / scale };
       const keep = above ? root.querySelector<HTMLElement>(`[data-tour="${above}"]`) : null;
       const keepRect = keep?.getBoundingClientRect();
-      ceiling = keepRect ? { top: keepRect.top - base.top, centerX: keepRect.left + keepRect.width / 2 - base.left } : null;
+      ceiling = keepRect
+        ? { top: (keepRect.top - base.top) / scale, centerX: (keepRect.left + keepRect.width / 2 - base.left) / scale }
+        : null;
       const els = (target ?? '').split(' ').filter(Boolean)
         .map((name) => root.querySelector<HTMLElement>(`[data-tour="${name}"]`))
         .filter((el): el is HTMLElement => !!el);
@@ -68,9 +75,9 @@
           right: Math.max(...rects.map((x) => x.right)),
           bottom: Math.max(...rects.map((x) => x.bottom))
         };
-        const w = r.right - r.left + PAD * 2;
-        const h = r.bottom - r.top + PAD * 2;
-        hole = { x: r.left - base.left - PAD, y: r.top - base.top - PAD, w, h, r: Math.min(h / 2, 14) };
+        const w = (r.right - r.left) / scale + PAD * 2;
+        const h = (r.bottom - r.top) / scale + PAD * 2;
+        hole = { x: (r.left - base.left) / scale - PAD, y: (r.top - base.top) / scale - PAD, w, h, r: Math.min(h / 2, 14) };
       }
       frame = requestAnimationFrame(measure);
     };
@@ -101,6 +108,7 @@
 </script>
 
 <div class="tour" class:hidden transition:fade={{ duration: 180 }}>
+  <div class="probe" bind:this={probe} aria-hidden="true"></div>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="blocker" style="clip-path: {blockerClip}" onclick={() => { nudge = false; requestAnimationFrame(() => nudge = true); }}></div>
 
@@ -151,6 +159,16 @@
 </div>
 
 <style>
+  .probe {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100px;
+    height: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   .tour {
     position: absolute;
     inset: 0;
