@@ -9,6 +9,7 @@
   import { deleteSession, loadSessions, saveSession } from './lib/history';
   import SessionSummary from './lib/SessionSummary.svelte';
   import StatsView from './lib/StatsView.svelte';
+  import Tour, { type TourStep } from './lib/Tour.svelte';
   import { untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { getVersion } from '@tauri-apps/api/app';
@@ -523,13 +524,17 @@
     if (!state.longBreakToCelebrate || !windowVisible || document.hidden) return;
     state.longBreakToCelebrate = false;
     saveState(state);
+    showCelebration(Math.round(state.longBreakLength / 60));
+  }
 
+  function showCelebration(minutes: number) {
     const icons: CelebrationSymbol['icon'][] = ['note', 'quarter', 'fermata'];
     const symbols = Array.from({ length: 18 }, (_, i) => ({
       icon: icons[i % icons.length],
       style: `left: ${Math.random() * 96}%; --size: ${14 + Math.random() * 16}px; --delay: ${Math.random() * 1.4}s; --duration: ${2 + Math.random() * 1.2}s; --drift: ${-30 + Math.random() * 60}px; --spin: ${-40 + Math.random() * 80}deg;`
     }));
-    celebration = { minutes: Math.round(state.longBreakLength / 60), symbols };
+    clearTimeout(celebrationTimeoutId);
+    celebration = { minutes, symbols };
     celebrationTimeoutId = setTimeout(dismissCelebration, 4000);
   }
 
@@ -538,6 +543,154 @@
     if (!celebration) return;
     celebration = null;
     balancePop = true;
+    // The tour's bonus step moves on once its reward has played
+    if (tourStep?.id === 'bonus') goToTourStep(tourIndex! + 1);
+  }
+
+  // Guided tour, from How It Works. It runs on a practice copy of the timer,
+  // sped up, so the real one (still counting underneath) is never touched.
+  let tourIndex = $state<number | null>(null);
+  let demo = $state<TimerState | null>(null);
+  // Timer seconds the practice timer runs every 100 ms
+  let demoSpeed = 0;
+  let demoClock = 0;
+  // The bonus step's fast-forward: the card steps aside so the bar and logo show
+  let fastForwarding = $state(false);
+  let demoIntervalId: ReturnType<typeof setInterval> | undefined;
+  let appEl = $state<HTMLElement>();
+
+  // What the main view shows: the practice timer during the tour
+  let view = $derived(demo ?? state);
+
+  let tourSteps = $derived.by((): TourStep[] => {
+    const every = minutesText(Math.round(state.longBreakThreshold / 60));
+    const length = minutesText(Math.round(state.longBreakLength / 60));
+    const steps: TourStep[] = [
+      { id: 'welcome', title: 'Welcome to Fermata', body: "Let me show you how it works! This tour uses a practice timer, so your real one isn't touched.", action: "Let's Go" },
+      { id: 'work', target: 'work', title: 'Start working', body: 'Press Work when you sit down to focus.', interactive: true, prompt: 'Press Work' },
+      { id: 'earning', target: 'balance', title: 'Earn break time', body: `Every ${minutesText(state.ratio)} of work adds 1 minute to your break balance. The tour runs fast so you can watch it grow.` },
+      { id: 'break', target: 'break', title: 'Take a break', body: 'Rest whenever you like, for as long as you like.', interactive: true, prompt: 'Press Break' },
+      { id: 'spending', target: 'balance', title: 'Spend it', body: "A break counts your balance down. Stay past zero and it turns red, so you know you owe a little work." },
+      { id: 'pause', target: 'break', title: 'Pause', body: 'Press the lit button again to pause. Everything stops until you pick Work or Break.', interactive: true, prompt: 'Press it again' },
+      { id: 'bonus', target: 'work', above: 'progress', title: 'Bonus breaks', body: `Keep working and every ${every} earns an extra ${length}. The bar shows how close you are.`, interactive: true, prompt: 'Press Work' },
+      { id: 'session', target: 'session', title: 'See how it went', body: 'End Session saves it and shows a summary. Stats shows it live, plus your days, weeks and months.' }
+    ];
+    if (isDesktop) {
+      steps.push(
+        { id: 'menubar', target: 'close', title: 'Lives in your menu bar', body: 'Close the window and Fermata keeps running in the menu bar. Click its icon to bring it back.' },
+        { id: 'settings', target: 'more', title: 'Make it yours', body: 'Settings picks what the menu bar shows, keeps the window on top of other apps, and can notify you when a break runs out.' }
+      );
+    } else {
+      steps.push({ id: 'settings', target: 'more', title: 'Make it yours', body: 'Settings changes the ratio, bonus breaks and theme. Progress saves in this browser, and closing the tab stops the timer.' });
+    }
+    steps.push({ id: 'done', title: "You're all set", body: "That's Fermata. Let's get to work!", action: 'Finish' });
+    return steps;
+  });
+
+  let tourStep = $derived(tourIndex === null ? null : tourSteps[tourIndex] ?? null);
+
+  function startTour() {
+    const practice: TimerState = resetTimers(structuredClone($state.snapshot(state)) as TimerState);
+    demo = practice;
+    demoSpeed = 0;
+    demoClock = Date.now();
+    webMenuOpen = false;
+    confirmingEnd = false;
+    currentView = 'main';
+    tourIndex = 0;
+    clearInterval(demoIntervalId);
+    demoIntervalId = setInterval(runDemo, 100);
+  }
+
+  function endTour() {
+    clearInterval(demoIntervalId);
+    tourIndex = null;
+    demo = null;
+    demoSpeed = 0;
+    fastForwarding = false;
+    // A practice reward still on screen goes with the tour
+    if (celebration) {
+      clearTimeout(celebrationTimeoutId);
+      celebration = null;
+    }
+  }
+
+  function runDemo() {
+    if (!demo || demoSpeed <= 0) return;
+    let next = demo;
+    for (let i = 0; i < demoSpeed; i++) {
+      demoClock += 1000;
+      next = tick(next, demoClock);
+      if (next.longBreakToCelebrate) {
+        // Fast-forward reached the bonus: stop and play the reward
+        next.longBreakToCelebrate = false;
+        next = startIdle(next);
+        demoSpeed = 0;
+        fastForwarding = false;
+        demo = next;
+        showCelebration(Math.round(next.longBreakLength / 60));
+        return;
+      }
+    }
+    demo = next;
+  }
+
+  function goToTourStep(index: number) {
+    if (index >= tourSteps.length) {
+      endTour();
+      return;
+    }
+    tourIndex = index;
+    if (!demo) return;
+    const id = tourSteps[index].id;
+    if (id === 'earning') demoSpeed = 20;
+    // Fast enough to cross zero and go a little red in a few seconds
+    if (id === 'spending') demoSpeed = Math.max(10, Math.ceil((demo.breakBalance + 45) / 30));
+    // Give the bar some progress to point at (and the logo its quarter rest)
+    if (id === 'bonus') demo.sinceLongBreak = Math.max(demo.sinceLongBreak, Math.round(demo.longBreakThreshold * 0.4));
+  }
+
+  // The card's button
+  function nextTourStep() {
+    if (tourIndex === null || !demo) return;
+    goToTourStep(tourIndex + 1);
+  }
+
+  // Bonus step: back to work, run to the next bonus in about two and a half
+  // seconds, then the reward plays and the tour moves on
+  function fastForwardToBonus() {
+    if (!demo) return;
+    fastForwarding = true;
+    demoSpeed = Math.max(1, Math.ceil((demo.longBreakThreshold - demo.sinceLongBreak) / 25));
+  }
+
+  // Work and Break buttons, on the real timer or the practice one
+  function pressControl(which: 'work' | 'break') {
+    const current = view;
+    const action = which === 'break'
+      ? (current.mode === 'onBreak' ? startIdle : startBreak)
+      : (current.mode === 'working' ? startIdle : startWork);
+    if (!demo) {
+      handleAction(action);
+      return;
+    }
+    demo = action(demo);
+    const id = tourStep?.id;
+    if (id === 'work' && which === 'work') goToTourStep(tourIndex! + 1);
+    else if (id === 'break' && which === 'break') goToTourStep(tourIndex! + 1);
+    else if (id === 'pause' && which === 'break') {
+      demoSpeed = 0;
+      goToTourStep(tourIndex! + 1);
+    }
+    // Bonus step: Work runs the fast-forward; pausing (or a break) stops it
+    // and brings the card back to ask for Work again
+    else if (id === 'bonus') {
+      if (demo.mode === 'working') fastForwardToBonus();
+      else {
+        fastForwarding = false;
+        demoSpeed = 0;
+      }
+    }
   }
 
   function setAlwaysOnTop(enabled: boolean) {
@@ -617,6 +770,15 @@
 
   // No native app menu in a menu bar only app, so shortcuts are handled here
   function handleKeydown(e: KeyboardEvent) {
+    // During the tour, Escape leaves it and only closing and quitting work
+    if (tourIndex !== null) {
+      if (e.key === 'Escape') {
+        endTour();
+        e.preventDefault();
+        return;
+      }
+      if (!(e.metaKey && isDesktop && ['q', 'w'].includes(e.key.toLowerCase()))) return;
+    }
     if (e.key === 'Escape') webMenuOpen = false;
     // While End Session is being confirmed, Escape keeps going and Return ends
     // (or presses whichever button has focus); other keys wait
@@ -655,11 +817,11 @@
   function handleDrag(e: MouseEvent) {
     if (!isDesktop) return;
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button, input, select, label, textarea, .confirm')) return;
+    if ((e.target as HTMLElement).closest('button, input, select, label, textarea, .confirm, .tour')) return;
     invoke('start_drag');
   }
 
-  let logoStage = $derived(restStage(state));
+  let logoStage = $derived(restStage(view));
 
   // Nothing left to confirm once the session is gone or the timer is out of view
   $effect(() => {
@@ -674,7 +836,7 @@
 
   // Progress toward the next bonus break
   let longBreakProgress = $derived(
-    Math.min(100, (state.sinceLongBreak / state.longBreakThreshold) * 100)
+    Math.min(100, (view.sinceLongBreak / view.longBreakThreshold) * 100)
   );
 
   function toggleProgressEnd() {
@@ -755,7 +917,7 @@
   }}
 />
 
-<main class="app" class:web={!isDesktop} class:hover-stale={hoverStale} class:tips-warm={tipsWarm} data-theme={state.theme} onmousedown={handleDrag} onmousemove={() => { if (hoverStale) hoverStale = false; }} role="presentation">
+<main bind:this={appEl} class="app" class:touring={tourIndex !== null} class:web={!isDesktop} class:hover-stale={hoverStale} class:tips-warm={tipsWarm} data-theme={state.theme} onmousedown={handleDrag} onmousemove={() => { if (hoverStale) hoverStale = false; }} role="presentation">
   {#if availableUpdate && showUpdateBanner}
     <div class="update-banner" role="status">
       <span class="banner-text">Update available <span class="banner-version">v{availableUpdate.version}</span></span>
@@ -778,7 +940,7 @@
       <!-- Nothing to close in a browser tab; keeps the logo centered -->
       <span></span>
     {:else}
-      <button class="chrome-btn" onclick={hideWindow} aria-label="Close window">
+      <button class="chrome-btn" data-tour="close" onclick={hideWindow} aria-label="Close window">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M7 7 L17 17 M17 7 L7 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
         </svg>
@@ -793,7 +955,8 @@
 
     <div class="header-right">
       {#if currentView === 'main'}
-        <button class="chrome-btn" class:menu-open={confirmingEnd} onclick={askToEndSession} disabled={!state.session} aria-label="End session">
+        <span class="header-group" data-tour="session">
+        <button class="chrome-btn" class:menu-open={confirmingEnd} onclick={askToEndSession} disabled={!view.session} aria-label="End session">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6" />
           </svg>
@@ -805,6 +968,7 @@
           </svg>
           <span class="tip tip-end">Stats</span>
         </button>
+        </span>
       {:else if currentView === 'summary' && summaryFrom === 'main'}
         <!-- From the running or just-ended session, the same button opens all stats -->
         <button class="chrome-btn" onclick={openStats} aria-label="All stats">
@@ -814,7 +978,7 @@
           <span class="tip tip-end">All Stats</span>
         </button>
       {/if}
-      <div class="menu-anchor">
+      <div class="menu-anchor" data-tour="more">
         <button class="chrome-btn" class:menu-open={webMenuOpen} onclick={openMenu} aria-label="More" aria-expanded={webMenuOpen}>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="5.5" cy="12" r="1.6" fill="currentColor" />
@@ -838,25 +1002,25 @@
   </header>
 
   {#if currentView === 'main'}
-    <section class="main-view" class:paused={state.mode === 'idle'}>
-      <div class="balance">
+    <section class="main-view" class:paused={view.mode === 'idle'}>
+      <div class="balance" data-tour="balance">
         <span class="eyebrow">Break Balance</span>
-        <span class="balance-value" class:pop={balancePop} class:negative={state.breakBalance <= -1} onanimationend={() => balancePop = false}>{@render time(state.breakBalance)}</span>
+        <span class="balance-value" class:pop={balancePop} class:negative={view.breakBalance <= -1} onanimationend={() => balancePop = false}>{@render time(view.breakBalance)}</span>
       </div>
 
       <div class="stats">
         <div class="stat">
           <span class="eyebrow">Current Period</span>
-          <span class="stat-value">{@render time(state.workSinceBreak)}</span>
+          <span class="stat-value">{@render time(view.workSinceBreak)}</span>
         </div>
         <div class="stat-divider"></div>
         <div class="stat">
           <span class="eyebrow">Total Work</span>
-          <span class="stat-value">{@render time(state.workElapsed)}</span>
+          <span class="stat-value">{@render time(view.workElapsed)}</span>
         </div>
       </div>
 
-      {#if !state.session && state.mode === 'idle'}
+      {#if !view.session && view.mode === 'idle'}
         <!-- Fresh session: nothing to show on the bar yet, so offer a late start -->
         <div class="progress-row">
           <span></span>
@@ -866,22 +1030,22 @@
       {:else}
       <!-- Like a playback bar: time worked toward the bonus break on the left,
            time left (or the goal itself, when clicked) on the right -->
-      <div class="progress-row">
-        <span class="progress-time start">{@render time(state.sinceLongBreak)}</span>
+      <div class="progress-row" class:lifted={tourStep?.id === 'bonus' && !fastForwarding && !celebration} data-tour="progress">
+        <span class="progress-time start">{@render time(view.sinceLongBreak)}</span>
         <div class="progress-hit">
-        <div class="progress" role="progressbar" aria-label="Progress to the next bonus break" aria-valuenow={Math.round(longBreakProgress)} aria-valuemin={0} aria-valuemax={100}>
+        <div class="progress" class:glow={tourStep?.id === 'bonus'} role="progressbar" aria-label="Progress to the next bonus break" aria-valuenow={Math.round(longBreakProgress)} aria-valuemin={0} aria-valuemax={100}>
           <div class="progress-fill" style="width: {longBreakProgress}%"></div>
         </div>
         </div>
         <button
           class="progress-time end"
           onclick={toggleProgressEnd}
-          aria-label={state.progressShowsThreshold ? 'Show time left until the bonus break' : 'Show the bonus break goal'}
+          aria-label={view.progressShowsThreshold ? 'Show time left until the bonus break' : 'Show the bonus break goal'}
         >
-          {#if state.progressShowsThreshold}
-            {@render time(state.longBreakThreshold)}
+          {#if view.progressShowsThreshold}
+            {@render time(view.longBreakThreshold)}
           {:else}
-            {@render time(-Math.max(0, state.longBreakThreshold - state.sinceLongBreak))}
+            {@render time(-Math.max(0, view.longBreakThreshold - view.sinceLongBreak))}
           {/if}
         </button>
       </div>
@@ -891,55 +1055,43 @@
         <!-- The current mode is highlighted; hovering it shows pause, and clicking pauses -->
         <button
           class="control"
-          class:active={state.mode === 'onBreak'}
-          onclick={() => handleAction(state.mode === 'onBreak' ? startIdle : startBreak)}
-          aria-label={state.mode === 'onBreak' ? 'Pause' : 'Break'}
+          data-tour="break"
+          class:active={view.mode === 'onBreak'}
+          onclick={() => pressControl('break')}
+          aria-label={view.mode === 'onBreak' ? 'Pause' : 'Break'}
         >
           <span class="icon-normal">{@render fermataIcon()}</span>
           <span class="icon-pause">{@render pauseIcon()}</span>
-          <span class="tip">{state.mode === 'onBreak' ? 'Pause' : 'Break'}</span>
+          <span class="tip">{view.mode === 'onBreak' ? 'Pause' : 'Break'}</span>
         </button>
         <button
           class="control"
-          class:active={state.mode === 'working'}
-          onclick={() => handleAction(state.mode === 'working' ? startIdle : startWork)}
-          aria-label={state.mode === 'working' ? 'Pause' : 'Work'}
+          data-tour="work"
+          class:active={view.mode === 'working'}
+          onclick={() => pressControl('work')}
+          aria-label={view.mode === 'working' ? 'Pause' : 'Work'}
         >
           <span class="icon-normal">{@render noteIcon()}</span>
           <span class="icon-pause">{@render pauseIcon()}</span>
-          <span class="tip">{state.mode === 'working' ? 'Pause' : 'Work'}</span>
+          <span class="tip">{view.mode === 'working' ? 'Pause' : 'Work'}</span>
         </button>
       </div>
     </section>
 
   {:else if currentView === 'howItWorks'}
-    <section class="guide-view">
-      <div class="guide-row">
-        <span class="guide-icon">{@render noteIcon()}</span>
-        <p><strong>Work</strong> earns break time. Every {minutesText(state.ratio)} of work earns 1 minute of break.</p>
+    <section class="intro-view">
+      <div class="intro-symbols" aria-hidden="true">
+        <span>{@render noteIcon()}</span>
+        <span>{@render fermataIcon()}</span>
+        <span>{@render wholeRestIcon()}</span>
       </div>
-      <div class="guide-row">
-        <span class="guide-icon">{@render fermataIcon()}</span>
-        <p><strong>Break</strong> spends it, whenever you choose. Your balance can dip below zero if you linger.</p>
-      </div>
-      <div class="guide-row">
-        <span class="guide-icon">{@render wholeRestIcon()}</span>
-        <p><strong>Bonus breaks</strong> are extra: every {minutesText(Math.round(state.longBreakThreshold / 60))} of work adds {minutesText(Math.round(state.longBreakLength / 60))}. The progress bar shows how close you are, and the logo up top changes with it, from fermata to quarter, half, then whole rest.</p>
-      </div>
-      <div class="guide-row">
-        <span class="guide-icon">{@render endIcon()}</span>
-        <p><strong>End Session</strong> to see how it went. Stats shows the session as it goes, and past ones by day, week and month.</p>
-      </div>
-      <div class="guide-footer">
-        <span class="hint">
-          {#if isDesktop}
-            Closing this window keeps Fermata running in your menu bar.
-          {:else}
-            Your progress saves in this browser. Closing the tab stops the timer.
-          {/if}
-        </span>
-        <button class="preset" onclick={() => currentView = 'main'}>Got It</button>
-      </div>
+      <p class="intro-lead">Work earns break time.</p>
+      <p class="intro-sub">Take it whenever you like, and keep going for bonus breaks.</p>
+      <button class="show-me" onclick={startTour}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6.2 L18 12 L8.5 17.8 Z" fill="currentColor" /></svg>
+        Show Me
+      </button>
+      <button class="intro-skip" onclick={() => currentView = 'main'}>Skip</button>
     </section>
 
   {:else if currentView === 'backdate'}
@@ -1159,6 +1311,18 @@
       <span class="end-panel right"><span class="end-line thick"></span></span>
       <span class="end-title">Fine</span>
     </button>
+  {/if}
+
+  {#if tourStep && appEl}
+    <Tour
+      step={tourStep}
+      index={tourIndex ?? 0}
+      total={tourSteps.length}
+      root={appEl}
+      hidden={!!celebration || fastForwarding}
+      onnext={nextTourStep}
+      onskip={endTour}
+    />
   {/if}
 
   {#if celebration}
@@ -1515,6 +1679,29 @@
   .progress-time.end { justify-self: start; }
   .progress-time.end:hover { color: var(--fg); }
 
+  /* The tour's bonus step: the bar's progress glows to draw the eye */
+  .progress.glow {
+    overflow: visible;
+    animation: progress-glow 1.6s ease-in-out infinite;
+  }
+
+  .progress.glow .progress-fill { border-radius: 2px; }
+  .main-view.paused .progress.glow { opacity: 1; }
+
+  /* Above the tour's dimming, so the glow shows outside the spotlight */
+  .progress-row.lifted {
+    position: relative;
+    z-index: 13;
+    pointer-events: none;
+  }
+
+  @keyframes progress-glow {
+    50% {
+      height: 6px;
+      box-shadow: 0 0 10px 1px color-mix(in srgb, var(--fg) 45%, transparent);
+    }
+  }
+
   .progress-fill {
     height: 100%;
     background: var(--fg);
@@ -1610,44 +1797,82 @@
     transform: none;
   }
 
-  /* How It Works view */
-  .guide-view {
+  /* How It Works: a short pitch and the way into the tour */
+  .intro-view {
     flex: 1;
-    min-height: 0;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding-bottom: 8px;
+    text-align: center;
   }
 
-  .guide-row {
+  .intro-symbols {
     display: flex;
-    align-items: flex-start;
-    gap: 10px;
-  }
-
-  .guide-icon {
-    flex-shrink: 0;
-    width: 28px;
-    height: 28px;
-    padding: 5px;
-    border: 1px solid var(--line);
-    border-radius: 50%;
-  }
-
-  .guide-row p {
-    margin: 0;
-    font-size: 0.78rem;
-    line-height: 1.35;
+    gap: 14px;
+    margin-bottom: 6px;
     color: var(--muted);
   }
 
-  .guide-row strong {
-    font-weight: 400;
+  .intro-symbols span { width: 22px; height: 22px; }
+
+  .intro-lead {
+    margin: 0;
+    font-size: 1.3rem;
     font-style: italic;
-    color: var(--fg);
   }
 
+  .intro-sub {
+    margin: 0 0 14px;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+
+  .show-me {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 22px 9px 18px;
+    font-size: 1rem;
+    font-style: italic;
+    background: var(--fg);
+    color: var(--bg);
+    border-radius: 999px;
+    animation: show-me-glow 2.4s ease-in-out infinite;
+    transition: transform 0.15s ease;
+  }
+
+  .show-me svg { width: 15px; height: 15px; }
+  .show-me:hover { transform: scale(1.04); }
+  .show-me:active { transform: scale(0.98); }
+
+  /* A soft halo that breathes, to invite the click */
+  @keyframes show-me-glow {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--fg) 30%, transparent); }
+    50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--fg) 0%, transparent); }
+  }
+
+  .intro-skip {
+    margin-top: 8px;
+    font-size: 0.76rem;
+    font-style: italic;
+    color: var(--muted);
+    transition: color 0.15s ease;
+  }
+
+  .intro-skip:hover { color: var(--fg); }
+
+  .header-group {
+    display: flex;
+    gap: 2px;
+  }
+
+  /* The tour points at the header buttons, so keep them in view */
+  .app.touring .chrome-btn { opacity: 1; }
+
+  /* Footer row of the late start view */
   .guide-footer .preset { flex-shrink: 0; white-space: nowrap; }
 
   .guide-footer {
@@ -1810,7 +2035,8 @@
     .celebration-mark,
     .celebration-title,
     .celebration-detail,
-    .balance-value.pop { animation: none; }
+    .balance-value.pop,
+    .show-me { animation: none; }
     .floating-symbol { display: none; }
   }
 
