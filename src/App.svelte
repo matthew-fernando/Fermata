@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick, startWork, startBreak, startIdle, resetTimers, restStage, POMODORO_SETTINGS, MAX_RATIO, type TimerState } from './lib/timer';
   import { loadState, saveState } from './lib/store';
-  import { formatClock, formatTime } from './lib/utils';
+  import { formatClock, formatDuration, formatTime } from './lib/utils';
+  import { ensureNotificationPermission, sendSystemNotification } from './lib/notify';
   import { updateBrowserTab } from './lib/browserTab';
   import { averageEfficiency, sessionEnd, sessionStart, trimSession, type SessionLog } from './lib/session';
   import { startOfDay } from './lib/calendar';
@@ -34,6 +35,7 @@
     // The web version starts out matching the visitor's system
     theme: !isDesktop && matchMedia('(prefers-color-scheme: light)').matches ? "light" : "dark",
     alwaysOnTop: false,
+    notifyBreakOver: false,
     hasSeenIntro: false,
     progressShowsThreshold: false,
     updateSnooze: null,
@@ -72,7 +74,7 @@
   });
   let webMenuOpen = $state(false);
 
-  // Long break reward: what's on screen now, and whether the balance is doing its
+  // Bonus break reward: what's on screen now, and whether the balance is doing its
   // little pop after the reward closes
   type CelebrationSymbol = { icon: 'note' | 'quarter' | 'fermata'; style: string };
   let celebration = $state<{ minutes: number; symbols: CelebrationSymbol[] } | null>(null);
@@ -126,35 +128,35 @@
     });
     let lastTickTime = Date.now();
 
-    const intervalId = setInterval(() => {
+    // Runs every whole second since the last tick, reading the time from the clock.
+    // True if any seconds were counted.
+    const catchUp = () => {
       const now = Date.now();
       const elapsedSeconds = Math.floor((now - lastTickTime) / 1000);
+      if (elapsedSeconds < 1) return false;
+      let breakRanOut = false;
+      for (let i = 0; i < elapsedSeconds; i++) {
+        const before = state.breakBalance;
+        state = tick(state, lastTickTime + (i + 1) * 1000);
+        // The break just used up the last of the balance
+        if (state.mode === "onBreak" && before > 0 && state.breakBalance <= 0) breakRanOut = true;
+      }
+      lastTickTime += elapsedSeconds * 1000;
+      if (state.mode !== "idle") saveState(state);
+      if (breakRanOut && state.notifyBreakOver) {
+        sendSystemNotification("Break's over", "You've used up your break balance. Time to get back to work.");
+      }
+      return true;
+    };
 
-      if (elapsedSeconds >= 1) {
-        for (let i = 0; i < elapsedSeconds; i++) {
-          state = tick(state, lastTickTime + (i + 1) * 1000);
-        }
-        lastTickTime += elapsedSeconds * 1000;
-        if (state.mode !== "idle") saveState(state);
+    const intervalId = setInterval(() => {
+      if (catchUp()) {
         celebrateIfVisible();
         updateTray();
       }
     // Faster than once a second so hidden-window timer throttling can't make the
     // menu bar skip seconds; the time itself is always read from the clock
     }, 250);
-
-    // Count any seconds the interval missed while the window was hidden
-    const catchUp = () => {
-      const now = Date.now();
-      const elapsedSeconds = Math.floor((now - lastTickTime) / 1000);
-      if (elapsedSeconds >= 1) {
-        for (let i = 0; i < elapsedSeconds; i++) {
-          state = tick(state, lastTickTime + (i + 1) * 1000);
-        }
-        lastTickTime += elapsedSeconds * 1000;
-        if (state.mode !== "idle") saveState(state);
-      }
-    };
 
     const handleVisibilityChange = () => {
       if (!document.hidden) {
@@ -176,6 +178,13 @@
         windowVisible = true;
         catchUp();
         celebrateIfVisible();
+      }),
+      // Closed from the menu bar icon, by clicking into another app or by
+      // switching desktops; the same as the ✕
+      listen('window-hidden', () => {
+        windowVisible = false;
+        hoverStale = true;
+        confirmingEnd = false;
       })
     ];
 
@@ -247,6 +256,7 @@
     if (state.trayMode === "breakBalance") trayText = formatTime(state.breakBalance);
     else if (state.trayMode === "currentPeriod") trayText = formatTime(state.workSinceBreak);
     else if (state.trayMode === "totalSession") trayText = formatTime(state.workElapsed);
+    // "longBreak" is the bonus break progress (saved settings keep the old name)
     else if (state.trayMode === "longBreak") trayText = `${Math.floor((state.sinceLongBreak / state.longBreakThreshold) * 100)}%`;
 
     if (trayText !== lastTrayText) {
@@ -276,6 +286,18 @@
     updateTray();
   }
 
+  // End Session asks first, so a stray click can't end a session
+  let confirmingEnd = $state(false);
+
+  function askToEndSession() {
+    if (state.session) confirmingEnd = true;
+  }
+
+  function confirmEndSession() {
+    confirmingEnd = false;
+    endSession();
+  }
+
   // Saves the session to the stats, starts a fresh one and shows the summary
   async function endSession() {
     const log: SessionLog | null = state.session ? JSON.parse(JSON.stringify(state.session)) : null;
@@ -291,7 +313,7 @@
     playEndAnimation();
   }
 
-  // Ending a session: the window floods like the long break reward, a final
+  // Ending a session: the window floods like the bonus break reward, a final
   // barline settles in, then its two lines slide apart to reveal the summary
   let endAnimation = $state(false);
   let endAnimationTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -401,8 +423,8 @@
     if (start === null || backdateProblem || state.session || state.mode !== 'idle') return;
     const seconds = Math.floor((Date.now() - start) / 1000);
     state = startWork(state);
-    // Run the missed seconds through the timer, so break time and long break
-    // bonuses come out as if it had been started on time
+    // Run the missed seconds through the timer, so break time and bonus
+    // breaks come out as if it had been started on time
     for (let i = 0; i < seconds; i++) state = tick(state, start + (i + 1) * 1000);
     if (state.session && seconds >= 60) state.session.backdated = Math.round(seconds / 60);
     saveState(state);
@@ -462,7 +484,7 @@
     }
   }
 
-  // 1 min rest per 5 min work, plus a 20 min long break every 100 min
+  // 1 min rest per 5 min work, plus a 20 min bonus break every 100 min
   function usePomodoroRatio() {
     Object.assign(state, POMODORO_SETTINGS);
     saveState(state);
@@ -495,7 +517,7 @@
     return minutes === 1 ? '1 minute' : `${minutes} minutes`;
   }
 
-  // Plays the long break reward once the user can see it. If the window is hidden
+  // Plays the bonus break reward once the user can see it. If the window is hidden
   // the reward waits, and this runs again when the window comes back.
   function celebrateIfVisible() {
     if (!state.longBreakToCelebrate || !windowVisible || document.hidden) return;
@@ -529,8 +551,31 @@
     saveState(state);
   }
 
+  // Turning notifications on asks the system for permission first
+  let notificationsBlocked = $state(false);
+
+  async function setNotifyBreakOver(enabled: boolean) {
+    notificationsBlocked = false;
+    if (enabled) {
+      // Show the switch on right away, while the permission prompt is up
+      state.notifyBreakOver = true;
+      if (!(await ensureNotificationPermission())) {
+        state.notifyBreakOver = false;
+        notificationsBlocked = true;
+      }
+    } else {
+      state.notifyBreakOver = false;
+    }
+    saveState(state);
+  }
+
+  // Shown at the bottom of the settings
+  let appVersion = $state('');
+  if (isDesktop) getVersion().then((v) => appVersion = v).catch(() => {});
+
   async function hideWindow() {
     windowVisible = false;
+    confirmingEnd = false;
     hoverStale = true;
     await invoke('hide_window');
   }
@@ -573,6 +618,21 @@
   // No native app menu in a menu bar only app, so shortcuts are handled here
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') webMenuOpen = false;
+    // While End Session is being confirmed, Escape keeps going and Return ends
+    // (or presses whichever button has focus); other keys wait
+    if (confirmingEnd) {
+      if (e.key === 'Escape') {
+        confirmingEnd = false;
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Enter' && !(e.target as HTMLElement).closest('button')) {
+        confirmEndSession();
+        e.preventDefault();
+        return;
+      }
+      if (!e.metaKey) return;
+    }
     // Left and right arrows step through sessions on a summary
     if (currentView === 'summary' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && !e.altKey && !e.ctrlKey
       && !(e.target as HTMLElement).closest('input, select, textarea')) {
@@ -595,11 +655,16 @@
   function handleDrag(e: MouseEvent) {
     if (!isDesktop) return;
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button, input, select, label, textarea')) return;
+    if ((e.target as HTMLElement).closest('button, input, select, label, textarea, .confirm')) return;
     invoke('start_drag');
   }
 
   let logoStage = $derived(restStage(state));
+
+  // Nothing left to confirm once the session is gone or the timer is out of view
+  $effect(() => {
+    if (confirmingEnd && (!state.session || currentView !== 'main')) confirmingEnd = false;
+  });
 
   $effect(() => {
     if (isDesktop) return;
@@ -607,6 +672,7 @@
     document.documentElement.dataset.theme = state.theme;
   });
 
+  // Progress toward the next bonus break
   let longBreakProgress = $derived(
     Math.min(100, (state.sinceLongBreak / state.longBreakThreshold) * 100)
   );
@@ -727,7 +793,7 @@
 
     <div class="header-right">
       {#if currentView === 'main'}
-        <button class="chrome-btn" onclick={endSession} disabled={!state.session} aria-label="End session">
+        <button class="chrome-btn" class:menu-open={confirmingEnd} onclick={askToEndSession} disabled={!state.session} aria-label="End session">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6" />
           </svg>
@@ -785,7 +851,7 @@
         </div>
         <div class="stat-divider"></div>
         <div class="stat">
-          <span class="eyebrow">Total Session</span>
+          <span class="eyebrow">Total Work</span>
           <span class="stat-value">{@render time(state.workElapsed)}</span>
         </div>
       </div>
@@ -798,19 +864,19 @@
           <span></span>
         </div>
       {:else}
-      <!-- Like a playback bar: time worked toward the long break on the left,
+      <!-- Like a playback bar: time worked toward the bonus break on the left,
            time left (or the goal itself, when clicked) on the right -->
       <div class="progress-row">
         <span class="progress-time start">{@render time(state.sinceLongBreak)}</span>
         <div class="progress-hit">
-        <div class="progress" role="progressbar" aria-label="Progress to the next long break" aria-valuenow={Math.round(longBreakProgress)} aria-valuemin={0} aria-valuemax={100}>
+        <div class="progress" role="progressbar" aria-label="Progress to the next bonus break" aria-valuenow={Math.round(longBreakProgress)} aria-valuemin={0} aria-valuemax={100}>
           <div class="progress-fill" style="width: {longBreakProgress}%"></div>
         </div>
         </div>
         <button
           class="progress-time end"
           onclick={toggleProgressEnd}
-          aria-label={state.progressShowsThreshold ? 'Show time left until the long break' : 'Show the long break goal'}
+          aria-label={state.progressShowsThreshold ? 'Show time left until the bonus break' : 'Show the bonus break goal'}
         >
           {#if state.progressShowsThreshold}
             {@render time(state.longBreakThreshold)}
@@ -858,7 +924,7 @@
       </div>
       <div class="guide-row">
         <span class="guide-icon">{@render wholeRestIcon()}</span>
-        <p><strong>Long breaks</strong> are a bonus: every {minutesText(Math.round(state.longBreakThreshold / 60))} of work adds {minutesText(Math.round(state.longBreakLength / 60))}. The progress bar shows how close you are, and the logo up top changes with it, from fermata to quarter, half, then whole rest.</p>
+        <p><strong>Bonus breaks</strong> are extra: every {minutesText(Math.round(state.longBreakThreshold / 60))} of work adds {minutesText(Math.round(state.longBreakLength / 60))}. The progress bar shows how close you are, and the logo up top changes with it, from fermata to quarter, half, then whole rest.</p>
       </div>
       <div class="guide-row">
         <span class="guide-icon">{@render endIcon()}</span>
@@ -891,7 +957,7 @@
         </span>
       </div>
       <span class="hint backdate-hint" class:problem={backdateProblem && backdateTime}>
-        {backdateProblem && backdateTime ? backdateProblem : 'Up to 2 hours back. Break time and long breaks count from then.'}
+        {backdateProblem && backdateTime ? backdateProblem : 'Up to 2 hours back. Break time and bonus breaks count from then.'}
       </span>
       <div class="guide-footer">
         <span class="hint">The start time can't be changed once the session starts.</span>
@@ -933,64 +999,158 @@
     </section>
 
   {:else}
-    <section class="settings-view">
-      <div class="settings-grid">
-        <div class="field">
-          <span class="eyebrow">Appearance</span>
-          <div class="segmented" role="group" aria-label="Appearance">
-            <button class:selected={state.theme === 'light'} onclick={() => setTheme('light')}>Light</button>
-            <button class:selected={state.theme === 'dark'} onclick={() => setTheme('dark')}>Dark</button>
+    <section class="scroll-view settings-view">
+      <div class="settings-group">
+        <div class="settings-heading">
+          <h2 class="eyebrow">Timer</h2>
+          <button class="settings-reset" onclick={usePomodoroRatio} title="5 min work per 1 min break, and a 20 minute bonus break every 100 minutes">Use Pomodoro Ratio</button>
+        </div>
+        <div class="settings-list">
+          <div class="setting">
+            <label class="setting-text" for="ratio">
+              <span class="setting-name">Work Ratio</span>
+              <span class="setting-hint">{minutesText(state.ratio)} of work per 1 minute of break</span>
+            </label>
+            <span class="number-field">
+              <input id="ratio" type="number" min="1" max={MAX_RATIO} value={state.ratio}
+                oninput={(e) => setRatio(e.currentTarget.valueAsNumber)}
+                onchange={(e) => commitRatio(e.currentTarget)} />
+              <span class="unit">: 1</span>
+            </span>
           </div>
-        </div>
-
-        {#if isDesktop}
-        <div class="field">
-          <span class="eyebrow">Always on Top</span>
-          <div class="segmented" role="group" aria-label="Always on Top">
-            <button class:selected={!state.alwaysOnTop} onclick={() => setAlwaysOnTop(false)}>Off</button>
-            <button class:selected={state.alwaysOnTop} onclick={() => setAlwaysOnTop(true)}>On</button>
+          <div class="setting">
+            <label class="setting-text" for="threshold">
+              <span class="setting-name">Bonus Break Every</span>
+              <span class="setting-hint">Minutes of work to earn one</span>
+            </label>
+            <span class="number-field">
+              <input id="threshold" type="number" min="1" value={Math.round(state.longBreakThreshold / 60)}
+                onchange={(e) => commitMinutes(e.currentTarget, 'longBreakThreshold')} />
+              <span class="unit">min</span>
+            </span>
           </div>
-        </div>
-
-        <div class="field">
-          <label class="eyebrow" for="trayMode">Menu Bar Text</label>
-          <select id="trayMode" bind:value={state.trayMode} onchange={() => saveState(state)}>
-            <option value="icon">None (icon only)</option>
-            <option value="breakBalance">Break balance</option>
-            <option value="currentPeriod">Current period</option>
-            <option value="totalSession">Total session</option>
-            <option value="longBreak">Long break progress</option>
-          </select>
-        </div>
-        {/if}
-
-        <div class="field">
-          <label class="eyebrow" for="ratio">Work Ratio</label>
-          <input id="ratio" type="number" min="1" max={MAX_RATIO} value={state.ratio}
-            oninput={(e) => setRatio(e.currentTarget.valueAsNumber)}
-            onchange={(e) => commitRatio(e.currentTarget)} />
-          <span class="hint">1 min rest per {state.ratio} min work</span>
-        </div>
-
-        <div class="field">
-          <label class="eyebrow" for="threshold">Long Break Every</label>
-          <input id="threshold" type="number" min="1" value={Math.round(state.longBreakThreshold / 60)}
-            onchange={(e) => commitMinutes(e.currentTarget, 'longBreakThreshold')} />
-          <span class="hint">minutes of work</span>
-        </div>
-
-        <div class="field">
-          <label class="eyebrow" for="length">Long Break Length</label>
-          <input id="length" type="number" min="1" value={Math.round(state.longBreakLength / 60)}
-            onchange={(e) => commitMinutes(e.currentTarget, 'longBreakLength')} />
-          <span class="hint">minutes</span>
-        </div>
-
-        <div class="field preset-field">
-          <button class="preset" onclick={usePomodoroRatio}>Use Pomodoro Ratio</button>
+          <div class="setting">
+            <label class="setting-text" for="length">
+              <span class="setting-name">Bonus Break Length</span>
+              <span class="setting-hint">Added to your break balance</span>
+            </label>
+            <span class="number-field">
+              <input id="length" type="number" min="1" value={Math.round(state.longBreakLength / 60)}
+                onchange={(e) => commitMinutes(e.currentTarget, 'longBreakLength')} />
+              <span class="unit">min</span>
+            </span>
+          </div>
         </div>
       </div>
+
+      <div class="settings-group">
+        <div class="settings-heading">
+          <h2 class="eyebrow">App</h2>
+        </div>
+        <div class="settings-list">
+          <div class="setting">
+            <span class="setting-text">
+              <span class="setting-name" id="theme-label">Appearance</span>
+            </span>
+            <button
+              class="switch theme-switch"
+              class:on={state.theme === 'dark'}
+              role="switch"
+              aria-checked={state.theme === 'dark'}
+              aria-labelledby="theme-label"
+              onclick={() => setTheme(state.theme === 'dark' ? 'light' : 'dark')}
+            >
+              <span class="knob">
+                {#if state.theme === 'dark'}
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M19 14.6 A7.4 7.4 0 1 1 9.4 5 A5.9 5.9 0 0 0 19 14.6 Z" fill="currentColor" />
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4" fill="currentColor" />
+                    <path d="M12 3.2 V5.4 M12 18.6 V20.8 M3.2 12 H5.4 M18.6 12 H20.8 M5.8 5.8 L7.3 7.3 M16.7 16.7 L18.2 18.2 M5.8 18.2 L7.3 16.7 M16.7 7.3 L18.2 5.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                  </svg>
+                {/if}
+              </span>
+            </button>
+          </div>
+
+          <div class="setting">
+            <span class="setting-text">
+              <span class="setting-name" id="notify-label">Break Over Notification</span>
+              <span class="setting-hint" class:problem={notificationsBlocked}>
+                {notificationsBlocked
+                  ? (isDesktop ? 'Turned off in System Settings › Notifications' : 'Blocked in your browser settings')
+                  : 'When a break uses up your balance'}
+              </span>
+            </span>
+            <button
+              class="switch"
+              class:on={state.notifyBreakOver}
+              role="switch"
+              aria-checked={state.notifyBreakOver}
+              aria-labelledby="notify-label"
+              onclick={() => setNotifyBreakOver(!state.notifyBreakOver)}
+            ><span class="knob"></span></button>
+          </div>
+
+          {#if isDesktop}
+          <div class="setting">
+            <span class="setting-text">
+              <span class="setting-name" id="pin-label">Always on Top</span>
+              <span class="setting-hint">Stays open on every desktop</span>
+            </span>
+            <button
+              class="switch"
+              class:on={state.alwaysOnTop}
+              role="switch"
+              aria-checked={state.alwaysOnTop}
+              aria-labelledby="pin-label"
+              onclick={() => setAlwaysOnTop(!state.alwaysOnTop)}
+            ><span class="knob"></span></button>
+          </div>
+
+          <div class="setting">
+            <label class="setting-text" for="trayMode">
+              <span class="setting-name">Menu Bar Text</span>
+            </label>
+            <span class="select-field">
+              <select id="trayMode" bind:value={state.trayMode} onchange={() => { saveState(state); updateTray(); }}>
+                <option value="icon">None (icon only)</option>
+                <option value="breakBalance">Break balance</option>
+                <option value="currentPeriod">Current period</option>
+                <option value="totalSession">Total work</option>
+                <option value="longBreak">Bonus break progress</option>
+              </select>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10 L12 14 L16 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </span>
+          </div>
+          {/if}
+        </div>
+      </div>
+
+      {#if appVersion}
+        <p class="settings-footer">Fermata {appVersion}</p>
+      {/if}
     </section>
+  {/if}
+
+  {#if confirmingEnd}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="confirm" transition:fade={{ duration: 120 }} onclick={(e) => { if (e.target === e.currentTarget) confirmingEnd = false; }}>
+      <div class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
+        <span class="confirm-mark">{@render endIcon()}</span>
+        <h2 id="confirm-title" class="confirm-title">End this session?</h2>
+        <p id="confirm-detail" class="confirm-detail">
+          {state.workElapsed > 0 ? `${formatDuration(state.workElapsed)} of work` : 'It'} will be saved to your stats, and the timers start fresh.
+        </p>
+        <div class="confirm-actions">
+          <button class="preset" onclick={() => confirmingEnd = false}>Keep Going</button>
+          <!-- svelte-ignore a11y_autofocus -->
+          <button class="preset primary" onclick={confirmEndSession} autofocus>End Session</button>
+        </div>
+      </div>
+    </div>
   {/if}
 
   {#if endAnimation}
@@ -1002,7 +1162,7 @@
   {/if}
 
   {#if celebration}
-    <button class="celebration" onclick={dismissCelebration} out:fade={{ duration: 350 }} aria-label="Long break earned. Dismiss.">
+    <button class="celebration" onclick={dismissCelebration} out:fade={{ duration: 350 }} aria-label="Bonus break earned. Dismiss.">
       {#each celebration.symbols as symbol}
         <span class="floating-symbol" style={symbol.style}>
           {#if symbol.icon === 'note'}
@@ -1015,7 +1175,7 @@
         </span>
       {/each}
       <span class="celebration-mark">{@render wholeRestIcon()}</span>
-      <span class="celebration-title">Long break earned</span>
+      <span class="celebration-title">Bonus break earned</span>
       <span class="celebration-detail">{minutesText(celebration.minutes)} added to your break balance</span>
     </button>
   {/if}
@@ -1059,10 +1219,6 @@
   /* Plenty of room on a desktop browser, so show it larger */
   @media (min-width: 900px) and (min-height: 620px) {
     .app.web { zoom: 1.35; }
-  }
-
-  @media (max-width: 500px) {
-    .app.web .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 
   /* Touchscreens can't hover to reveal these. (Not a width rule: the Mac
@@ -1271,7 +1427,7 @@
     letter-spacing: -0.01em;
   }
 
-  /* After the long break reward closes, draw the eye to the new balance */
+  /* After the bonus break reward closes, draw the eye to the new balance */
   .balance-value.pop { animation: balance-pop 0.7s ease; }
 
   /* The one color in the app: a negative balance means you're over on breaks */
@@ -1501,7 +1657,7 @@
     gap: 12px;
   }
 
-  /* Long break reward: the window floods with the inverse color while symbols
+  /* Bonus break reward: the window floods with the inverse color while symbols
      drift up behind a whole rest settling onto its line */
   .celebration {
     position: absolute;
@@ -1727,28 +1883,66 @@
   .preset:disabled { opacity: 0.4; cursor: default; }
   .preset:disabled:hover { background: none; border-color: var(--line); }
 
-  /* Settings view */
+  /* Settings view: grouped lists, like the system's own settings */
   .settings-view {
-    flex: 1;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    padding-bottom: 10px;
+    gap: 10px;
+    padding-bottom: 2px;
   }
 
-  .settings-grid {
-    display: grid;
-    /* minmax(0, ...) stops wide controls (the select, the segmented
-       control) from stretching their column past the others */
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px 14px;
+  .settings-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0 2px 4px;
   }
 
-  .field {
+  .settings-heading h2 {
+    margin: 0;
+    font-weight: 400;
+  }
+
+  .settings-reset {
+    font-size: 0.7rem;
+    font-style: italic;
+    color: var(--muted);
+    transition: color 0.15s ease;
+  }
+
+  .settings-reset:hover { color: var(--fg); }
+
+  .settings-list {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  .setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 36px;
+    padding: 4px 12px;
+  }
+
+  .setting + .setting { border-top: 1px solid var(--line); }
+
+  .setting-text {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    min-width: 0;
   }
+
+  .setting-name { font-size: 0.84rem; }
+
+  .setting-hint {
+    font-size: 0.68rem;
+    font-style: italic;
+    color: var(--muted);
+  }
+
+  .setting-hint.problem { color: var(--negative); }
 
   .hint {
     font-size: 0.7rem;
@@ -1756,13 +1950,104 @@
     color: var(--muted);
   }
 
-  /* Narrower columns here, so keep each label on one line */
-  .settings-view .eyebrow {
-    letter-spacing: 0.1em;
-    white-space: nowrap;
+  .settings-footer {
+    margin: 0;
+    text-align: center;
+    font-size: 0.66rem;
+    font-style: italic;
+    color: var(--muted);
   }
 
-  .preset-field { justify-content: flex-start; padding-top: 14px; }
+  /* Number with its unit, right-aligned in the row */
+  .number-field {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .number-field input {
+    width: 40px;
+    text-align: right;
+    font-variant-numeric: lining-nums tabular-nums;
+  }
+
+  .unit {
+    width: 22px;
+    font-size: 0.74rem;
+    font-style: italic;
+    color: var(--muted);
+  }
+
+  /* No spinner arrows; the field is small and typing is quicker */
+  .number-field input::-webkit-outer-spin-button,
+  .number-field input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .number-field input { -moz-appearance: textfield; appearance: textfield; }
+
+  .select-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .select-field select {
+    width: auto;
+    padding: 3px 18px 3px 0;
+    border-bottom: none;
+    text-align: right;
+    text-align-last: right;
+    font-size: 0.82rem;
+    color: var(--muted);
+    transition: color 0.15s ease;
+  }
+
+  .select-field:hover select,
+  .select-field select:focus { color: var(--fg); }
+
+  .select-field svg {
+    position: absolute;
+    right: 0;
+    width: 14px;
+    height: 14px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+
+  /* On/off switch: filled in the text color when on */
+  .switch {
+    position: relative;
+    flex-shrink: 0;
+    width: 36px;
+    height: 21px;
+    border-radius: 999px;
+    background: var(--line);
+    transition: background 0.2s ease;
+  }
+
+  .switch .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 17px;
+    height: 17px;
+    padding: 3px;
+    border-radius: 50%;
+    background: var(--muted);
+    color: var(--muted);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 0.2s cubic-bezier(0.3, 0.7, 0.4, 1), color 0.2s ease;
+  }
+
+  .switch.on { background: var(--fg); }
+  .switch.on .knob { transform: translateX(15px); background: var(--bg); color: var(--fg); }
+  .app[data-theme="light"] .switch:not(.on) .knob { background: #fff; }
+  .switch:hover:not(.on) { background: color-mix(in srgb, var(--line) 70%, var(--muted)); }
+
+  /* Light: a sun on a white knob; dark: a moon on a dark one */
+  .theme-switch:not(.on) .knob { background: #fff; color: #d9a43a; }
+  .theme-switch.on .knob { color: var(--fg); }
+  .app[data-theme="light"] .theme-switch { background: var(--line); }
 
   .preset {
     padding: 5px 10px;
@@ -1774,6 +2059,14 @@
   }
 
   .preset:hover { background: var(--hover); border-color: var(--muted); }
+
+  .preset.primary {
+    background: var(--fg);
+    color: var(--bg);
+    border-color: var(--fg);
+  }
+
+  .preset.primary:hover { opacity: 0.88; background: var(--fg); }
 
   select,
   input {
@@ -1796,24 +2089,56 @@
   select:focus,
   input:focus { border-bottom-color: var(--fg); }
 
-  .segmented {
+  /* End session confirmation */
+  .confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 9;
     display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: color-mix(in srgb, var(--bg) 72%, transparent);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+  }
+
+  .confirm-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: 280px;
+    padding: 16px 18px 14px;
+    background: var(--bg);
     border: 1px solid var(--line);
-    border-radius: 8px;
-    overflow: hidden;
+    border-radius: 14px;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.3);
+    text-align: center;
   }
 
-  .segmented button {
-    flex: 1;
-    padding: 4px 0;
-    font-size: 0.85rem;
-    transition: background 0.15s ease, color 0.15s ease;
+  .confirm-mark {
+    width: 26px;
+    height: 26px;
+    color: var(--muted);
   }
 
-  .segmented button:hover { background: var(--hover); }
+  .confirm-title {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 400;
+    font-style: italic;
+  }
 
-  .segmented button.selected {
-    background: var(--fg);
-    color: var(--bg);
+  .confirm-detail {
+    margin: 0 0 8px;
+    font-size: 0.76rem;
+    line-height: 1.35;
+    color: var(--muted);
+  }
+
+  .confirm-actions {
+    display: flex;
+    gap: 8px;
   }
 </style>

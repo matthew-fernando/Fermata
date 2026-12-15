@@ -80,7 +80,7 @@
   {#if showMore}
     <div class="more">
       <div class="more-row"><span>Longest focus stretch</span><span>{formatDuration(s.longestFocus)}</span></div>
-      <div class="more-row"><span>Long break bonuses</span><span>{s.bonuses}</span></div>
+      <div class="more-row"><span>Bonus breaks</span><span>{s.bonuses}</span></div>
       <div class="more-row">
         <span>Focus periods</span>
         <span>{s.focusPeriods}{#if s.focusPeriods}<em> · avg {formatDuration(s.work / s.focusPeriods)}</em>{/if}</span>
@@ -112,10 +112,13 @@
     color: var(--muted);
   }
 
+  /* Fixed width so the arrows stay put from one session to the next */
   .when-text {
-    min-width: 200px;
+    width: 236px;
+    overflow: hidden;
     text-align: center;
     white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .live-dot {

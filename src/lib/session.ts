@@ -12,7 +12,7 @@ interface Segment {
 	ratio: number;
 }
 
-// A long break bonus, placed by running (not paused) seconds since the session started
+// A bonus break, placed by running (not paused) seconds since the session started
 interface Bonus {
 	at: number;
 	amount: number;
@@ -246,6 +246,39 @@ function balanceTimeline(log: SessionLog): TimelinePiece[] {
 	return pieces;
 }
 
+// Where the session was paused: after `at` running seconds, from `from` to `to` (ms)
+interface Pause {
+	at: number;
+	from: number;
+	to: number;
+}
+
+// Segments are split by pauses, ratio changes and mode changes; only a gap in
+// the clock between them is a pause (the same 1.5 s slack recordSecond allows)
+function sessionPauses(log: SessionLog): Pause[] {
+	const pauses: Pause[] = [];
+	let elapsed = 0;
+	for (let i = 0; i < log.segments.length; i++) {
+		const seg = log.segments[i];
+		if (i > 0) {
+			const prevEnd = segmentEnd(log.segments[i - 1]);
+			if (seg.start - prevEnd >= 1500) pauses.push({ at: elapsed, from: prevEnd, to: seg.start });
+		}
+		elapsed += seg.seconds;
+	}
+	return pauses;
+}
+
+// Work or break at a number of running seconds in (the second ending then)
+function modeAt(log: SessionLog, at: number): SegmentMode | null {
+	let elapsed = 0;
+	for (const seg of log.segments) {
+		elapsed += seg.seconds;
+		if (at <= elapsed) return seg.mode;
+	}
+	return log.segments[log.segments.length - 1]?.mode ?? null;
+}
+
 // Wall clock time at a number of running seconds into the session
 function clockAt(log: SessionLog, at: number): number {
 	let elapsed = 0;
@@ -266,6 +299,6 @@ function sanitizeSession(value: unknown): SessionLog | null {
 
 export {
 	newSession, recordSecond, sessionStart, sessionEnd, segmentEnd, summarize, averageEfficiency,
-	trimSession, balancePieces, balanceTimeline, clockAt, sanitizeSession
+	trimSession, balancePieces, balanceTimeline, clockAt, sessionPauses, modeAt, sanitizeSession
 };
-export type { SegmentMode, Segment, Bonus, SessionLog, SessionSummary, GraphPiece, TimelinePiece };
+export type { SegmentMode, Segment, Bonus, SessionLog, SessionSummary, GraphPiece, TimelinePiece, Pause };

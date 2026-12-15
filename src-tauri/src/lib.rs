@@ -5,11 +5,13 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, Manager, RunEvent,
 };
 
-// Shows the window above everything else. Raising its level for a moment puts it
-// on top even when macOS declines to activate a menu bar only app.
+// Shows the window above everything else, on the desktop (Space) the user is
+// on now. Raising its level for a moment puts it on top even when macOS
+// declines to activate a menu bar only app.
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let pinned = window.is_always_on_top().unwrap_or(false);
+        apply_space_behavior(&window, pinned);
         let _ = window.show();
         let _ = window.set_always_on_top(true);
         let _ = window.set_focus();
@@ -17,6 +19,133 @@ fn show_main_window(app: &AppHandle) {
         // Lets the frontend catch up on anything it held back while hidden
         let _ = app.emit("window-shown", ());
     }
+}
+
+// Hides the window and tells the frontend, which treats it like the ✕
+fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.hide();
+            let _ = app.emit("window-hidden", ());
+        }
+    }
+}
+
+// Menu bar icon click, like a popover:
+// - open on this desktop: close it
+// - closed, or open on another desktop: open it here (never switch desktops)
+fn toggle_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    if window.is_visible().unwrap_or(false) && is_on_active_space(&window) {
+        hide_main_window(app);
+    } else {
+        show_main_window(app);
+    }
+}
+
+// Normally the window moves to whichever desktop it's opened on, instead of
+// macOS switching back to the desktop it was last on. Pinned (Always on Top),
+// it floats over every desktop, so it's there wherever you go.
+fn apply_space_behavior(window: &tauri::WebviewWindow, pinned: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+        let Ok(ptr) = window.ns_window() else { return };
+        let ns_window = unsafe { &*(ptr as *const NSWindow) };
+        let space = if pinned {
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+        } else {
+            NSWindowCollectionBehavior::MoveToActiveSpace
+        };
+        // Keep any other flags, but only ever one of the two Space behaviors
+        let others = ns_window.collectionBehavior()
+            & !(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::MoveToActiveSpace);
+        ns_window.setCollectionBehavior(others | space);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, pinned);
+}
+
+fn is_on_active_space(window: &tauri::WebviewWindow) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWindow;
+        let Ok(ptr) = window.ns_window() else { return true };
+        let ns_window = unsafe { &*(ptr as *const NSWindow) };
+        ns_window.isOnActiveSpace()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        true
+    }
+}
+
+// Unpinned, the window closes like a popover once you're done with it: when you
+// click into another app or switch desktops. Pinned (Always on Top), it stays.
+fn hide_if_unpinned(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if !window.is_always_on_top().unwrap_or(false) {
+            hide_main_window(app);
+        }
+    }
+}
+
+// The window lost focus. That also happens for Fermata's own dialogs and menus,
+// so wait a moment and only close if another app has really taken over.
+fn hide_after_focus_loss(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let focused = handle
+                .get_webview_window("main")
+                .and_then(|w| w.is_focused().ok())
+                .unwrap_or(false);
+            if !focused && !app_is_active() {
+                hide_if_unpinned(&handle);
+            }
+        });
+    });
+}
+
+fn app_is_active() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+        let Some(mtm) = MainThreadMarker::new() else { return true };
+        NSApplication::sharedApplication(mtm).isActive()
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+// Switching desktops closes the unpinned window, so it never sits forgotten on
+// another desktop
+#[cfg(target_os = "macos")]
+fn watch_space_changes(app: &AppHandle) {
+    use block2::RcBlock;
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification};
+    use objc2_foundation::NSNotification;
+    use std::ptr::NonNull;
+
+    let handle = app.clone();
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        hide_if_unpinned(&handle);
+    });
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceActiveSpaceDidChangeNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+    // Observes for the life of the app
+    std::mem::forget(observer);
 }
 
 #[tauri::command]
@@ -101,6 +230,7 @@ fn set_tray_dimmed(app: tauri::AppHandle, dimmed: bool) {
 fn set_always_on_top(app: tauri::AppHandle, enabled: bool) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("main") {
         window.set_always_on_top(enabled)?;
+        apply_space_behavior(&window, enabled);
     }
     Ok(())
 }
@@ -157,7 +287,15 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![update_tray_text, set_tray_icon, set_tray_dimmed, set_always_on_top, bring_to_front, hide_window, show_menu, quit_app, start_drag])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(false) = event {
+                if window.label() == "main" {
+                    hide_after_focus_loss(window.app_handle());
+                }
+            }
+        })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "settings" => {
                 let _ = app.emit("open-settings", ());
@@ -198,17 +336,20 @@ pub fn run() {
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
-                    // Left click opens the window; right click opens the menu
+                    // Left click opens or closes the window; right click opens the menu
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
                     } = event
                     {
-                        show_main_window(tray.app_handle());
+                        toggle_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
+
+            #[cfg(target_os = "macos")]
+            watch_space_changes(app.handle());
 
             Ok(())
         })

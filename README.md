@@ -1,6 +1,6 @@
 # 𝄐 Fermata
 
-A minimal menu bar break timer for macOS. As you work, you accrue break time, and longer stretches of work earn you a long break.
+A minimal menu bar break timer for macOS. As you work, you accrue break time, and longer stretches of work earn you a bonus break.
 
 A *fermata* is the musical symbol for "hold this note"; a pause, and it's up the musician how long to hold it.
 
@@ -12,24 +12,24 @@ I built this app because I didn't like how Pomodoro apps worked. I always found 
 - **Break** (𝄐) spends it. Your **Break Balance** counts down while you rest and can go negative if you overdo it.
 - **End Session** saves the session and shows a summary: work, breaks, efficiency and a graph of your break balance. **Stats** shows the running session as it goes, and past sessions by day, week and month. Sessions are stored only on your device.
 
-Keep working and you earn a **long break bonus**: by default, an extra 20 minutes after every 100 minutes of work.
+Keep working and you earn a **bonus break**: by default, an extra 20 minutes after every 100 minutes of work.
 
 ## Features
 
 - **Lives in the menu bar.** There's no Dock icon, and closing the window keeps the timer running.
-- **Choose what the menu bar shows:** break balance, current period, total session or long break progress (%).
-- **Adjustable:** work ratio, long break interval and long break length, plus a one-click Pomodoro preset.
+- **Choose what the menu bar shows:** break balance, current period, total work or bonus break progress (%).
+- **Adjustable:** work ratio, bonus break interval and bonus break length, plus a one-click Pomodoro preset.
 - **Light and dark mode**, and an optional **always on top** window.
 - **Remembers your progress** between launches.
 
-- The logo and the menu bar icon show your progress towards your long break:
+- The logo and the menu bar icon show your progress towards your bonus break:
 
 | Progress | Symbol |
 |---|---|
 | Under 25% | Fermata |
 | 25% | Quarter rest |
 | 50% | Half rest |
-| Long break earned | Whole rest, until your next break |
+| Bonus break earned | Whole rest, until your next break |
 
 ### Shortcuts
 

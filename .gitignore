@@ -25,3 +25,6 @@ dist-ssr
 
 # Private notes
 PROJECT.md
+
+# Release notes drafts
+release-notes-*.md

@@ -1,9 +1,12 @@
 <script lang="ts">
   import { addDays } from './calendar';
   import { balanceTimeline, sessionEnd, sessionStart, type SessionLog } from './session';
+  import { formatClock, formatDuration, formatTime } from './utils';
 
   // Every session of one day on a single balance graph, placed by time of day.
   // Hovering a session (here or in the list below) highlights it; clicking opens it.
+  // A line follows the pointer with the time, what was happening and the balance.
+  // Pauses are the faint dotted stretches between work and breaks.
   let { logs, dayStart, highlight = $bindable(null), onopen }: {
     logs: SessionLog[];
     dayStart: number;
@@ -64,10 +67,42 @@
     return new Date(t).toLocaleTimeString([], { hour: 'numeric' }).replace(':00', '').replace(/\s/g, '').toLowerCase();
   }
 
+  // The balance line, broken at pauses (drawn separately, fainter)
   function linePath(pieces: ReturnType<typeof balanceTimeline>) {
-    if (pieces.length === 0) return '';
-    return `M${x(pieces[0].t0)},${y(pieces[0].y0)} ` + pieces.map((p) => `L${x(p.t1)},${y(p.y1)}`).join(' ');
+    let d = '';
+    let joined = false;
+    for (const p of pieces) {
+      if (p.kind === 'pause') {
+        joined = false;
+        continue;
+      }
+      d += `${joined ? '' : `M${x(p.t0)},${y(p.y0)} `}L${x(p.t1)},${y(p.y1)} `;
+      joined = true;
+    }
+    return d;
   }
+
+  // Pointer position across the graph, 0 to 1
+  let pointer = $state<number | null>(null);
+
+  // What the hover line reads out at the pointer's time of day
+  let hover = $derived.by(() => {
+    if (pointer === null) return null;
+    const px = pointer * width;
+    const t = span.from + pointer * (span.to - span.from);
+    const s = sessions.find((s) => t >= sessionStart(s.log) && t <= sessionEnd(s.log));
+    if (!s) return { px, time: formatClock(t), status: 'No session', kind: 'none', balance: null as number | null, dotY: 0 };
+    const bonus = s.pieces.find((p) => p.kind === 'bonus' && Math.abs(x(p.t0) - px) <= 3);
+    const piece = s.pieces.find((p) => p.kind !== 'bonus' && t >= p.t0 && t <= p.t1) ?? s.pieces[s.pieces.length - 1];
+    let balance = piece.y1;
+    if (bonus) balance = bonus.y1;
+    else if (piece.t1 > piece.t0) balance = piece.y0 + ((t - piece.t0) / (piece.t1 - piece.t0)) * (piece.y1 - piece.y0);
+    const kind = bonus ? 'bonus' : piece.kind;
+    const status = bonus
+      ? `Bonus break +${formatDuration(bonus.y1 - bonus.y0)}`
+      : kind === 'pause' ? 'Paused' : kind === 'break' ? 'On break' : 'Working';
+    return { px, time: formatClock(t), status, kind, balance, dotY: y(balance) };
+  });
 
   // The session under the pointer, or the nearest one within a few pixels
   function sessionAt(e: MouseEvent): SessionLog | null {
@@ -97,8 +132,12 @@
     role="img"
     aria-label="Break balance through the day"
     class:pointing={highlight !== null}
-    onmousemove={(e) => highlight = sessionAt(e)?.id ?? null}
-    onmouseleave={() => highlight = null}
+    onmousemove={(e) => {
+      highlight = sessionAt(e)?.id ?? null;
+      const rect = (e.currentTarget as SVGElement).getBoundingClientRect();
+      pointer = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    }}
+    onmouseleave={() => { highlight = null; pointer = null; }}
     onclick={(e) => { const log = sessionAt(e); if (log) onopen(log); }}
   >
     <defs>
@@ -133,6 +172,11 @@
               <polygon class="area {p.kind}" points="{x(p.t0)},{zeroY} {x(p.t0)},{y(p.y0)} {x(p.t1)},{y(p.y1)} {x(p.t1)},{zeroY}" />
             {/if}
           {/each}
+          {#each s.pieces as p}
+            {#if p.kind === 'pause'}
+              <line class="pause" x1={x(p.t0)} x2={x(p.t1)} y1={y(p.y0)} y2={y(p.y1)} />
+            {/if}
+          {/each}
           <path class="line" d={path} clip-path="url(#above-{uid})" />
           <path class="line negative" d={path} clip-path="url(#below-{uid})" />
           {#each s.pieces as p}
@@ -143,7 +187,26 @@
         </g>
       {/each}
     </g>
+
+    {#if hover}
+      <line class="cursor" x1={hover.px} x2={hover.px} y1="0" y2={HEIGHT} />
+      {#if hover.balance !== null}
+        <circle class="dot {hover.kind}" cx={hover.px} cy={hover.dotY} r="3" />
+      {/if}
+    {/if}
   </svg>
+
+  {#if hover}
+    <div class="readout" class:flip={hover.px > width * 0.62} style="left: {(hover.px / width) * 100}%" aria-hidden="true">
+      <span class="readout-time">{hover.time}</span>
+      <span class="readout-status">
+        {#if hover.kind !== 'none'}<span class="swatch {hover.kind}"></span>{/if}{hover.status}
+        {#if hover.balance !== null}
+          <span class="readout-balance" class:negative={hover.balance <= -1}>{formatTime(hover.balance)}</span>
+        {/if}
+      </span>
+    </div>
+  {/if}
 
   <div class="axis">
     {#each ticks as t}
@@ -204,6 +267,85 @@
     stroke-width: 3;
     stroke-linecap: round;
   }
+
+  .pause {
+    stroke: var(--muted);
+    stroke-width: 1;
+    stroke-dasharray: 1 2;
+    opacity: 0.55;
+  }
+
+  .cursor {
+    stroke: var(--muted);
+    stroke-width: 1;
+    opacity: 0.7;
+    pointer-events: none;
+  }
+
+  .dot {
+    stroke: var(--bg);
+    stroke-width: 1.5;
+    pointer-events: none;
+  }
+
+  .dot.work { fill: var(--work); }
+  .dot.break { fill: var(--rest); }
+  .dot.pause { fill: var(--muted); }
+  .dot.bonus { fill: var(--fg); }
+
+  /* Hover readout: time, then status and balance */
+  .readout {
+    position: absolute;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 3px 7px;
+    margin-left: 8px;
+    font-size: 0.66rem;
+    line-height: 1.25;
+    white-space: nowrap;
+    font-variant-numeric: lining-nums tabular-nums;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .readout.flip {
+    margin-left: 0;
+    transform: translateX(calc(-100% - 8px));
+  }
+
+  .readout-time { color: var(--fg); }
+
+  .readout-status {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+    font-style: italic;
+  }
+
+  .readout-balance {
+    margin-left: 4px;
+    font-style: normal;
+    color: var(--fg);
+  }
+
+  .readout-balance.negative { color: var(--negative); }
+
+  .swatch {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+
+  .swatch.work { background: var(--work); }
+  .swatch.break { background: var(--rest); }
+  .swatch.pause { background: var(--muted); }
+  .swatch.bonus { background: var(--fg); }
 
   .axis {
     position: relative;

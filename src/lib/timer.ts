@@ -6,7 +6,7 @@ type TrayMode = "icon" | "breakBalance" | "currentPeriod" | "totalSession" | "lo
 
 type Theme = "dark" | "light";
 
-// Which symbol the logo and menu bar show on the way to a long break
+// Which symbol the logo and menu bar show on the way to a bonus break
 type RestStage = "fermata" | "quarter" | "half" | "whole";
 
 interface TimerState {
@@ -24,8 +24,10 @@ interface TimerState {
 	trayMode: TrayMode;
 	theme: Theme;
 	alwaysOnTop: boolean;
+	// Send a notification when a break uses up the break balance
+	notifyBreakOver: boolean;
 	hasSeenIntro: boolean;
-	// Progress bar's right-hand time: countdown to the long break, or the threshold itself
+	// Progress bar's right-hand time: countdown to the bonus break, or the threshold itself
 	progressShowsThreshold: boolean;
 	// Update banner closed with Later: hidden for this version until `until` (ms)
 	updateSnooze: { version: string; until: number } | null;
@@ -116,8 +118,9 @@ function resetTimers(state: TimerState): TimerState
 	return state;
 }
 
-// Whole rest once the long break is earned (until the next break starts),
-// otherwise quarter and half rests at 25% and 50% of the way there
+// Whole rest once the bonus break is earned (until the next break starts),
+// otherwise quarter and half rests at 25% and 50% of the way there.
+// (The state keeps its original "long break" names so saved settings still load.)
 function restStage(state: TimerState): RestStage
 {
 	if (state.longBreakEarned)

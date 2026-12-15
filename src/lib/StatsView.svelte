@@ -117,7 +117,7 @@
       {#if range === 'month'}
         <!-- Click the month to jump straight to any month and year -->
         <div class="picker-anchor">
-          <button class="period wide period-btn" class:open={pickerOpen} onclick={openPicker} aria-expanded={pickerOpen}>{label}</button>
+          <button class="period period-btn" class:open={pickerOpen} onclick={openPicker} aria-expanded={pickerOpen}>{label}</button>
           {#if pickerOpen}
             <div class="picker" role="dialog" aria-label="Choose a month">
               <div class="picker-year">
@@ -148,10 +148,13 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6 L15.5 12 L9.5 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
     </div>
+    <!-- Work over break, so long totals stay in their column and never push the date -->
     <div class="totals">
-      <span><span class="dot work"></span>{formatDuration(totals.work)}</span>
-      <span><span class="dot break"></span>{formatDuration(totals.break)}</span>
-      <span class="muted">{formatPercent(totals.work + totals.break > 0 ? totals.work / (totals.work + totals.break) : null)}</span>
+      <span class="totals-stack">
+        <span title="Work"><span class="dot work"></span>{formatDuration(totals.work)}</span>
+        <span title="Break"><span class="dot break"></span>{formatDuration(totals.break)}</span>
+      </span>
+      <span class="muted" title="Efficiency">{formatPercent(totals.work + totals.break > 0 ? totals.work / (totals.work + totals.break) : null)}</span>
     </div>
   </div>
 
@@ -222,10 +225,13 @@
 
   .toolbar {
     display: grid;
-    /* Equal side columns keep the date centered; its fixed width keeps the arrows still */
-    grid-template-columns: 1fr auto 1fr;
+    /* Equal side columns keep the date centered whatever is beside it (minmax
+       stops wide totals from growing their column), and the date's fixed width
+       keeps the arrows still */
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
     gap: 10px;
+    min-height: 30px;
   }
 
   .segmented {
@@ -254,17 +260,18 @@
   .segmented { justify-self: start; }
   .totals { justify-self: end; }
 
+  /* One width for every range, with room for the longest month name, so the
+     arrows sit in the same place on Day, Week and Month */
   .period {
     display: block;
-    width: 104px;
+    width: 124px;
+    overflow: hidden;
     text-align: center;
     white-space: nowrap;
+    text-overflow: ellipsis;
     font-size: 0.82rem;
     font-style: italic;
   }
-
-  /* Room for the longest month name */
-  .period.wide { width: 122px; }
 
   .arrow {
     width: 20px;
@@ -330,10 +337,18 @@
 
   .totals {
     display: flex;
+    align-items: center;
     gap: 8px;
     white-space: nowrap;
-    font-size: 0.74rem;
+    font-size: 0.7rem;
     font-variant-numeric: lining-nums tabular-nums;
+  }
+
+  .totals-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    line-height: 1.25;
   }
 
   .muted { color: var(--muted); }
