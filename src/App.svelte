@@ -105,7 +105,9 @@
     saveState(state);
   }
   let updating = $state(false);
-  let lastTrayText = "";
+  // null so the first update always replaces the "Fermata" placeholder the
+  // menu bar item starts with, even when the text to show is empty
+  let lastTrayText: string | null = null;
   let lastTrayIcon = "fermata";
   let lastTrayDimmed = false;
 
