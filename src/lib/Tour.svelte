@@ -12,6 +12,7 @@
     interactive?: boolean;
     prompt?: string;
     // Another [data-tour] element the card must stay above, to keep it in view
+    points?: { icon: 'end' | 'stats'; text: string }[];
     above?: string;
   }
 </script>
@@ -21,7 +22,7 @@
 
   // The spotlight and the card that explain each step. The app runs the
   // demo itself and moves the tour along.
-  let { step, index, total, root, hidden = false, onnext, onskip }: {
+  let { step, index, total, root, hidden = false, resting = false, onnext, onskip }: {
     step: TourStep;
     index: number;
     total: number;
@@ -29,6 +30,8 @@
     root: HTMLElement;
     // Out of the way while something else (the bonus reward) has the stage
     hidden?: boolean;
+    // A beat between steps: the card steps aside and nothing can be pressed
+    resting?: boolean;
     onnext: () => void;
     onskip: () => void;
   } = $props();
@@ -98,7 +101,7 @@
   // Everything but the spotlight takes the clicks, so only the control being
   // taught can be pressed
   let blockerClip = $derived(
-    hole && step.interactive
+    hole && step.interactive && !resting
       ? `path(evenodd, "M0 0 H${size.width} V${size.height} H0 Z M${hole.x} ${hole.y} h${hole.w} v${hole.h} h${-hole.w} Z")`
       : 'none'
   );
@@ -115,7 +118,7 @@
   {#if hole}
     <div
       class="hole"
-      class:pulse={step.interactive}
+      class:pulse={step.interactive && !resting}
       style="left: {hole.x}px; top: {hole.y}px; width: {hole.w}px; height: {hole.h}px; border-radius: {hole.r}px"
     ></div>
   {:else}
@@ -126,6 +129,7 @@
     <div
       class="card"
       class:nudge
+      class:away={resting}
       role="dialog"
       aria-live="polite"
       aria-label={step.title}
@@ -135,7 +139,24 @@
       onanimationend={() => nudge = false}
     >
       <h2 class="title">{step.title}</h2>
-      <p class="body">{step.body}</p>
+      {#if step.points}
+        <ul class="points">
+          {#each step.points as point}
+            <li>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                {#if point.icon === 'end'}
+                  <rect x="6.5" y="6.5" width="11" height="11" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+                {:else}
+                  <path d="M6 18.5 V12.5 M12 18.5 V6 M18 18.5 V9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                {/if}
+              </svg>
+              <span>{point.text}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="body">{step.body}</p>
+      {/if}
       <div class="footer">
         <span class="dots" aria-label="Step {index + 1} of {total}">
           {#each { length: total } as _, i}
@@ -227,6 +248,12 @@
 
   .card.nudge { animation: nudge 0.35s ease; }
 
+  .card.away {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+
   @keyframes nudge {
     25% { transform: translateX(-4px); }
     75% { transform: translateX(4px); }
@@ -237,6 +264,32 @@
     font-size: 0.98rem;
     font-weight: 400;
     font-style: italic;
+  }
+
+  /* Bullets that use the buttons' own icons */
+  .points {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 5px;
+    font-size: 0.76rem;
+    line-height: 1.38;
+    color: var(--muted);
+  }
+
+  .points li {
+    display: grid;
+    grid-template-columns: 16px 1fr;
+    gap: 7px;
+    align-items: start;
+  }
+
+  .points svg {
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+    color: var(--fg);
   }
 
   .body {

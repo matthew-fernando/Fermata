@@ -145,7 +145,7 @@
       lastTickTime += elapsedSeconds * 1000;
       if (state.mode !== "idle") saveState(state);
       if (breakRanOut && state.notifyBreakOver) {
-        sendSystemNotification("Break's over", "You've used up your break balance. Time to get back to work.");
+        sendSystemNotification("Break Over", "You've used up your break balance. Time to get back to work.");
       }
       return true;
     };
@@ -259,10 +259,12 @@
     else if (state.trayMode === "totalSession") trayText = formatTime(state.workElapsed);
     // "longBreak" is the bonus break progress (saved settings keep the old name)
     else if (state.trayMode === "longBreak") trayText = `${Math.floor((state.sinceLongBreak / state.longBreakThreshold) * 100)}%`;
+    // Nothing started yet (the same time "Forgot to start your Fermata?" shows): just the icon
+    if (!state.session && state.mode === "idle") trayText = "";
 
     if (trayText !== lastTrayText) {
       // Red in the menu bar too, but only when it's showing the negative balance
-      const negative = state.trayMode === "breakBalance" && state.breakBalance <= -1;
+      const negative = trayText !== "" && state.trayMode === "breakBalance" && state.breakBalance <= -1;
       invoke('update_tray_text', { text: trayText, negative }).catch(() => {});
       lastTrayText = trayText;
     }
@@ -566,26 +568,36 @@
     const every = minutesText(Math.round(state.longBreakThreshold / 60));
     const length = minutesText(Math.round(state.longBreakLength / 60));
     const steps: TourStep[] = [
-      { id: 'welcome', title: 'Welcome to Fermata', body: "Let me show you how it works! This tour uses a practice timer, so your real one isn't touched.", action: "Let's Go" },
+      { id: 'welcome', title: 'Welcome to Fermata', body: "Let me show you how it works! This demo uses a practice timer, so your real one isn't touched.", action: "Let's Go" },
       { id: 'work', target: 'work', title: 'Start working', body: 'Press Work when you sit down to focus.', interactive: true, prompt: 'Press Work' },
-      { id: 'earning', target: 'balance', title: 'Earn break time', body: `Every ${minutesText(state.ratio)} of work adds 1 minute to your break balance. The tour runs fast so you can watch it grow.` },
+      { id: 'earning', target: 'balance', title: 'Earn break time', body: `Every ${minutesText(state.ratio)} of work adds 1 minute to your break balance. The demo runs fast so you can watch it grow.` },
       { id: 'break', target: 'break', title: 'Take a break', body: 'Rest whenever you like, for as long as you like.', interactive: true, prompt: 'Press Break' },
       { id: 'spending', target: 'balance', title: 'Spend it', body: "A break counts your balance down. Stay past zero and it turns red, so you know you owe a little work." },
       { id: 'pause', target: 'break', title: 'Pause', body: 'Press the lit button again to pause. Everything stops until you pick Work or Break.', interactive: true, prompt: 'Press it again' },
       { id: 'bonus', target: 'work', above: 'progress', title: 'Bonus breaks', body: `Keep working and every ${every} earns an extra ${length}. The bar shows how close you are.`, interactive: true, prompt: 'Press Work' },
-      { id: 'session', target: 'session', title: 'See how it went', body: 'End Session saves it and shows a summary. Stats shows it live, plus your days, weeks and months.' }
+      { id: 'session', target: 'session', title: 'See how it went', body: '', points: [
+        { icon: 'end', text: 'End the session when you’re done and see how it went.' },
+        { icon: 'stats', text: 'Check your stats anytime, live or from past sessions.' }
+      ] }
     ];
     if (isDesktop) {
       steps.push(
         { id: 'menubar', target: 'close', title: 'Lives in your menu bar', body: 'Close the window and Fermata keeps running in the menu bar. Click its icon to bring it back.' },
-        { id: 'settings', target: 'more', title: 'Make it yours', body: 'Settings picks what the menu bar shows, keeps the window on top of other apps, and can notify you when a break runs out.' }
+        { id: 'settings', target: 'more', title: 'One size doesn’t fit all', body: 'By default, Fermata uses the same ratio as the Pomodoro method. But everyone works differently, so you can adjust your timer and app settings in Settings.' }
       );
     } else {
-      steps.push({ id: 'settings', target: 'more', title: 'Make it yours', body: 'Settings changes the ratio, bonus breaks and theme. Progress saves in this browser, and closing the tab stops the timer.' });
+      steps.push(
+        { id: 'settings', target: 'more', title: 'One size doesn’t fit all', body: 'By default, Fermata uses the same ratio as the Pomodoro method. But everyone works differently, so you can adjust your timer and app settings in Settings.' },
+        { id: 'tab', title: 'Keep this tab open', body: 'Fermata runs in this tab, so closing it stops the timer. Your progress is saved in this browser.' }
+      );
     }
     steps.push({ id: 'done', title: "You're all set", body: "That's Fermata. Let's get to work!", action: 'Finish' });
     return steps;
   });
+
+  // The short beat after pausing in the demo
+  let tourResting = $state(false);
+  let tourRestTimeoutId: ReturnType<typeof setTimeout> | undefined;
 
   let tourStep = $derived(tourIndex === null ? null : tourSteps[tourIndex] ?? null);
 
@@ -604,6 +616,8 @@
 
   function endTour() {
     clearInterval(demoIntervalId);
+    clearTimeout(tourRestTimeoutId);
+    tourResting = false;
     tourIndex = null;
     demo = null;
     demoSpeed = 0;
@@ -666,6 +680,7 @@
 
   // Work and Break buttons, on the real timer or the practice one
   function pressControl(which: 'work' | 'break') {
+    if (tourResting) return;
     const current = view;
     const action = which === 'break'
       ? (current.mode === 'onBreak' ? startIdle : startBreak)
@@ -679,8 +694,14 @@
     if (id === 'work' && which === 'work') goToTourStep(tourIndex! + 1);
     else if (id === 'break' && which === 'break') goToTourStep(tourIndex! + 1);
     else if (id === 'pause' && which === 'break') {
+      // Hold on the paused timer for a moment so the pause is easy to see
       demoSpeed = 0;
-      goToTourStep(tourIndex! + 1);
+      tourResting = true;
+      clearTimeout(tourRestTimeoutId);
+      tourRestTimeoutId = setTimeout(() => {
+        tourResting = false;
+        if (tourStep?.id === 'pause') goToTourStep(tourIndex! + 1);
+      }, 1200);
     }
     // Bonus step: Work runs the fast-forward; pausing (or a break) stops it
     // and brings the card back to ask for Work again
@@ -817,8 +838,27 @@
   function handleDrag(e: MouseEvent) {
     if (!isDesktop) return;
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button, input, select, label, textarea, .confirm, .tour')) return;
-    invoke('start_drag');
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, select, label, textarea, .confirm, .tour .card')) return;
+    if (!target.closest('.tour')) {
+      invoke('start_drag');
+      return;
+    }
+    // The demo's dimming still drags the window, but only once the mouse
+    // moves, so a plain click there still nudges the card
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const move = (m: MouseEvent) => {
+      if (Math.abs(m.clientX - startX) + Math.abs(m.clientY - startY) < 3) return;
+      stop();
+      invoke('start_drag');
+    };
+    const stop = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', stop);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', stop);
   }
 
   let logoStage = $derived(restStage(view));
@@ -1161,7 +1201,7 @@
           <div class="setting">
             <label class="setting-text" for="ratio">
               <span class="setting-name">Work Ratio</span>
-              <span class="setting-hint">{minutesText(state.ratio)} of work per 1 minute of break</span>
+              <span class="setting-hint">{minutesText(state.ratio)} of work earns 1 minute of break</span>
             </label>
             <span class="number-field">
               <input id="ratio" type="number" min="1" max={MAX_RATIO} value={state.ratio}
@@ -1173,7 +1213,6 @@
           <div class="setting">
             <label class="setting-text" for="threshold">
               <span class="setting-name">Bonus Break Every</span>
-              <span class="setting-hint">Minutes of work to earn one</span>
             </label>
             <span class="number-field">
               <input id="threshold" type="number" min="1" value={Math.round(state.longBreakThreshold / 60)}
@@ -1229,7 +1268,7 @@
 
           <div class="setting">
             <span class="setting-text">
-              <span class="setting-name" id="notify-label">Break Over Notification</span>
+              <span class="setting-name" id="notify-label">Notify When Break Ends</span>
               <span class="setting-hint" class:problem={notificationsBlocked}>
                 {notificationsBlocked
                   ? (isDesktop ? 'Turned off in System Settings › Notifications' : 'Blocked in your browser settings')
@@ -1250,7 +1289,7 @@
           <div class="setting">
             <span class="setting-text">
               <span class="setting-name" id="pin-label">Always on Top</span>
-              <span class="setting-hint">Stays open on every desktop</span>
+              <span class="setting-hint">Pin this window so it’s always visible</span>
             </span>
             <button
               class="switch"
@@ -1320,6 +1359,7 @@
       total={tourSteps.length}
       root={appEl}
       hidden={!!celebration || fastForwarding}
+      resting={tourResting}
       onnext={nextTourStep}
       onskip={endTour}
     />

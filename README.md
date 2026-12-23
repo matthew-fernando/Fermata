@@ -20,9 +20,9 @@ Keep working and you earn a **bonus break**: by default, an extra 20 minutes aft
 - **Choose what the menu bar shows:** break balance, current period, total work or bonus break progress (%).
 - **Adjustable:** work ratio, bonus break interval and bonus break length, plus a one-click Pomodoro preset.
 - **Opens where you are:** click the menu bar icon to open Fermata on the desktop you're on, and again to close it.
-- **Break over notification:** optionally get notified when a break uses up your balance.
+- **Notify when break ends:** optionally get notified when a break uses up your balance.
 - **Graphs you can explore:** hover a session's balance graph to see the time, what you were doing and your balance at any moment, pauses included.
-- **Guided tour:** How It Works walks you through Fermata on a practice timer.
+- **Interactive demo:** How It Works walks you through Fermata on a practice timer.
 - **Light and dark mode**, and an optional **always on top** window.
 - **Remembers your progress** between launches.
 

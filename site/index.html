@@ -6,6 +6,17 @@
   <title>Fermata · A menu bar break timer for macOS</title>
   <meta name="description" content="Fermata is a minimal menu bar break timer for macOS. Work earns break time, you choose when to take it, and longer stretches of focus earn a bonus break." />
   <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <!-- Link previews (Messages, Mail, Slack, social) -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Fermata" />
+  <meta property="og:title" content="Fermata" />
+  <meta property="og:description" content="A minimal menu bar break timer for macOS. Work earns break time, and you decide when to take it." />
+  <meta property="og:url" content="https://fermata.study/" />
+  <meta property="og:image" content="https://fermata.study/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="The Fermata logo" />
+  <meta name="twitter:card" content="summary_large_image" />
   <style>
     :root {
       --bg: #fbfbf9;
@@ -362,23 +373,6 @@
     .rest strong { font-weight: 400; font-style: italic; }
     .rest span { font-size: 0.82rem; color: var(--muted); }
 
-    .features {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0 36px;
-      margin: 30px 0 0;
-      padding: 0;
-      list-style: none;
-    }
-
-    .features li {
-      padding: 14px 0;
-      border-top: 1px solid var(--line);
-      font-size: 0.98rem;
-    }
-
-    .features li em { color: var(--muted); }
-
     .why {
       max-width: 640px;
       margin: 0 auto;
@@ -391,6 +385,17 @@
       font-style: italic;
       line-height: 1.5;
     }
+
+    /* The maker's own reason, under the quote */
+    .story {
+      margin-top: 44px;
+      color: var(--muted);
+      font-size: 1.02rem;
+      line-height: 1.65;
+    }
+
+    .story p { margin: 0; }
+    .story p + p { margin-top: 14px; }
 
     .install {
       display: grid;
@@ -625,13 +630,21 @@
     .s-seg .on { background: #f4f4f2; color: #0c0c0c; }
 
     .s-period { font-style: italic; font-size: 2.8cqw; }
-    .s-period span { color: #8c8c8a; margin: 0 1.6cqw; }
+    .s-period span { color: #8c8c8a; margin: 0 4.5cqw; }
 
     .s-totals {
       justify-self: end;
       display: flex;
+      align-items: center;
       gap: 1.9cqw;
       font-variant-numeric: lining-nums tabular-nums;
+    }
+
+    .s-totals-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      line-height: 1.25;
     }
 
     .s-dot {
@@ -683,7 +696,7 @@
       body { font-size: 17px; }
       .wrap { padding: 0 16px; }
       .hero { padding-block: 36px 32px; }
-      .steps, .install, .features, .stats-shots { grid-template-columns: minmax(0, 1fr); }
+      .steps, .install, .stats-shots { grid-template-columns: minmax(0, 1fr); }
       .rests { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .rest + .rest { border-left: none; }
       .rest:nth-child(even) { border-left: 1px solid var(--line); }
@@ -823,7 +836,7 @@
         <div class="step">
           <div class="step-icon"><svg aria-hidden="true"><use href="#i-end" /></svg></div>
           <h3>End Session</h3>
-          <p>Shows how it went: work, breaks, efficiency and a graph of your balance. Stats shows every session by day, week and month.</p>
+          <p>Shows how it went: work, breaks, efficiency and a graph of your balance. Stats shows the running session live, and every session by day, week and month.</p>
         </div>
       </div>
     </section>
@@ -833,7 +846,7 @@
     <section class="block wrap" id="long-break">
       <span class="eyebrow">The bonus break</span>
       <h2>Rests that fill in as you go</h2>
-      <p class="lede">Keep working and you earn a bonus break bonus, by default an extra 20 minutes after every 100 minutes of work. The logo and the menu bar icon show how close you are.</p>
+      <p class="lede">Keep working and you earn a bonus break, by default an extra 20 minutes after every 100 minutes of work. The logo and the menu bar icon show how close you are.</p>
 
       <div class="rests">
         <div class="rest">
@@ -857,16 +870,6 @@
           <span>Bonus break earned</span>
         </div>
       </div>
-
-      <ul class="features">
-        <li>Lives in the menu bar. <em>No Dock icon, and closing the window keeps it running.</em></li>
-        <li>Choose what the menu bar shows. <em>Balance, current period, total work or bonus break %.</em></li>
-        <li>Adjustable ratio and bonus break. <em>Plus a one-click Pomodoro preset.</em></li>
-        <li>Light and dark mode. <em>And an optional always-on-top window.</em></li>
-        <li>Remembers your progress. <em>Pick up right where you left off.</em></li>
-        <li>Session stats. <em>Weekly and monthly views, kept only on your device.</em></li>
-        <li>Updates itself. <em>Get new versions from inside the app.</em></li>
-      </ul>
     </section>
 
     <hr class="rule" />
@@ -874,7 +877,7 @@
     <section class="block wrap" id="stats">
       <span class="eyebrow">Stats</span>
       <h2>See how each session went</h2>
-      <p class="lede">End a session to see your work, breaks and efficiency, with a graph of your break balance. Stats lays out your week or month by time of day. Everything stays on your device.</p>
+      <p class="lede">End a session to see your work, breaks and efficiency, with a graph of your break balance. Stats lays out your day, week or month by time of day. Everything stays on your device.</p>
 
       <div class="stats-shots">
         <figure>
@@ -928,11 +931,13 @@
             </div>
             <div class="s-body">
               <div class="s-toolbar">
-                <div class="s-seg"><span class="on">Week</span><span>Month</span></div>
+                <div class="s-seg"><span>D</span><span class="on">Week</span><span>M</span></div>
                 <div class="s-period"><span>‹</span>Dec 6 – 12<span>›</span></div>
                 <div class="s-totals">
-                  <span><i class="s-dot s-work"></i>15h 28m</span>
-                  <span><i class="s-dot s-break"></i>1h 24m</span>
+                  <span class="s-totals-stack">
+                    <span><i class="s-dot s-work"></i>15h 28m</span>
+                    <span><i class="s-dot s-break"></i>1h 24m</span>
+                  </span>
                   <span class="s-muted">92%</span>
                 </div>
               </div>
@@ -948,7 +953,7 @@
               </div>
             </div>
           </div>
-          <figcaption><strong>Week and month.</strong> Each day shows when you worked and took breaks, with your total work. Click a day to open its sessions.</figcaption>
+          <figcaption><strong>Day, week and month.</strong> See when you worked and took breaks, with your total work. Click a day to see its graph and sessions.</figcaption>
         </figure>
       </div>
     </section>
@@ -959,6 +964,10 @@
       <div class="why">
         <span class="eyebrow">Why Fermata</span>
         <blockquote>A fermata is the musical sign for “hold this note.” How long is up to the musician. Fermata treats your breaks the same way: you choose when to take them, and it tells you how much you’ve earned.</blockquote>
+        <div class="story">
+          <p>I created Fermata because the Pomodoro method never quite fit. Either I’d be deep in focus when the timer forced a break, or I’d be worn out and wasting time until my break came around. After talking with many of my friends, I found I wasn’t alone.</p>
+          <p>Everyone works differently. Fermata adjusts to your focus instead of cutting it off, and lets you choose when to rest. It acts as a guideline that keeps you working efficiently while still making sure you prioritize taking breaks.</p>
+        </div>
       </div>
     </section>
 
